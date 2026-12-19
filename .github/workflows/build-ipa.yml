@@ -1,0 +1,100 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          brew install ldid-procursus || brew install ldid
+          xcodegen --version
+          which ldid
+          ldid --help 2>&1 | head -5 || true
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la
+
+      - name: Build unsigned Release app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FreeCarAssistant.xcodeproj \
+            -scheme FreeCarAssistant \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build 2>&1 | tee build.log
+
+      - name: Inject CarPlay entitlements and package IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/FreeCarAssistant.app"
+          test -d "$APP_PATH"
+          ldid -SFreeCarAssistant/CarPlay.entitlements "$APP_PATH/FreeCarAssistant"
+          rm -rf Payload FreeCarAssistant.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r FreeCarAssistant.ipa Payload
+          ls -lh FreeCarAssistant.ipa
+          unzip -l FreeCarAssistant.ipa
+          test -s FreeCarAssistant.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeCarAssistant-ipa
+          path: FreeCarAssistant.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to GitHub Release v1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 FreeCarAssistant.ipa --clobber
+          else
+            gh release create v1.0.0 FreeCarAssistant.ipa \
+              --title "FreeCarAssistant v1.0.0" \
+              --notes "Unsigned CarPlay audio IPA built by GitHub Actions. Sideload with AltStore, SideStore, or a similar signer. Configure your own API keys in the app Settings; no keys are hardcoded."
+          fi
+          gh release view v1.0.0
+
+      - name: Report failure as an issue with log tail
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tail -n 300 build.log > build-tail.txt 2>/dev/null || echo "No build.log was produced." > build-tail.txt
+          {
+            echo "Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo '```text'
+            cat build-tail.txt
+            echo '```'
+          } > issue-body.md
+          gh issue create \
+            --title "Build failed run ${{ github.run_id }}" \
+            --body-file issue-body.md || true
