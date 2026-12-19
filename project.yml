@@ -34,7 +34,7 @@ targets:
     postBuildScripts:
       - name: Generate App Icons
         script: |
-          swift "$SRCROOT/Scripts/generate-icons.swift" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          /usr/bin/env -i PATH="$PATH" HOME="$HOME" /usr/bin/swift "$SRCROOT/Scripts/generate-icons.swift" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
         basedOnDependencyAnalysis: false
 schemes:
   FreeCarAssistant:
