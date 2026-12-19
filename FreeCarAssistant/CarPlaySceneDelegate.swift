@@ -6,6 +6,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// Strong references: neither the interface controller nor the root
     /// template may be deallocated while the CarPlay scene is connected.
     private var interfaceController: CPInterfaceController?
+    private var templateApplicationScene: CPTemplateApplicationScene?
     private var rootListTemplate: CPListTemplate?
     private var didInstallRootTemplate = false
     private var lastSectionKey = ""
@@ -29,7 +30,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         DiagnosticsLog.log("didConnect(interfaceController:)")
-        handleConnect(interfaceController)
+        handleConnect(templateApplicationScene, interfaceController)
     }
 
     func templateApplicationScene(
@@ -38,7 +39,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         to window: CPWindow
     ) {
         DiagnosticsLog.log("didConnect(interfaceController:to:)")
-        handleConnect(interfaceController)
+        handleConnect(templateApplicationScene, interfaceController)
     }
 
     func templateApplicationScene(
@@ -58,10 +59,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: - Connect / disconnect
 
-    private func handleConnect(_ interfaceController: CPInterfaceController) {
+    private func handleConnect(
+        _ templateApplicationScene: CPTemplateApplicationScene,
+        _ interfaceController: CPInterfaceController
+    ) {
         if self.interfaceController === interfaceController {
             return
         }
+        self.templateApplicationScene = templateApplicationScene
         self.interfaceController = interfaceController
         didInstallRootTemplate = false
         rootListTemplate = nil
@@ -81,6 +86,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let rootClass = String(describing: type(of: controller.rootTemplate))
             DiagnosticsLog.log(
                 "templates.count=\(controller.templates.count) rootTemplate=\(rootClass)"
+            )
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let scene = self?.templateApplicationScene else { return }
+            DiagnosticsLog.log(
+                "scene activationState=\(scene.activationState.rawValue)"
             )
         }
 
@@ -108,6 +120,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         pendingSectionUpdate?.cancel()
         pendingSectionUpdate = nil
         self.interfaceController = nil
+        self.templateApplicationScene = nil
         rootListTemplate = nil
         didInstallRootTemplate = false
         lastSectionKey = ""
