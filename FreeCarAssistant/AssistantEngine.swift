@@ -10,7 +10,7 @@ struct AssistantError: LocalizedError {
 final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     static let shared = AssistantEngine()
 
-    @Published var status: String = "جاهز — اضغط للتحدث" {
+    @Published var status: String = "Ready — tap to talk" {
         didSet { onStatusChange?() }
     }
     @Published var isRecording = false {
@@ -47,7 +47,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             Task { @MainActor in
                 guard let self else { return }
                 guard granted else {
-                    self.status = "لا توجد صلاحية للميكروفون"
+                    self.status = "Microphone permission is not granted"
                     return
                 }
                 self.beginRecording()
@@ -76,14 +76,14 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.isMeteringEnabled = true
             guard recorder.record() else {
-                throw AssistantError(message: "تعذر بدء التسجيل")
+                throw AssistantError(message: "Could not start recording")
             }
             self.recorder = recorder
             self.recordingURL = url
             isRecording = true
-            status = "يسجل الآن — اضغط مرة أخرى للإرسال"
+            status = "Recording — tap again to send"
         } catch {
-            status = "خطأ في التسجيل: \(error.localizedDescription)"
+            status = "Recording error: \(error.localizedDescription)"
         }
     }
 
@@ -92,7 +92,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         recorder = nil
         isRecording = false
         guard let url = recordingURL else {
-            status = "لا يوجد تسجيل"
+            status = "No recording available"
             return
         }
         recordingURL = nil
@@ -107,21 +107,21 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
     private func process(audioURL: URL) async {
         do {
-            status = "يحوّل الصوت إلى نص…"
+            status = "Transcribing speech…"
             let transcript = try await transcribe(audioURL: audioURL)
             lastTranscript = transcript
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AssistantError(message: "لم أسمع شيئًا واضحًا")
+                throw AssistantError(message: "I did not hear anything clearly")
             }
 
-            status = "يفكر في الرد…"
+            status = "Thinking of a reply…"
             let reply = try await chatReply(to: transcript)
             lastReply = reply
 
-            status = "يتحدث الآن…"
+            status = "Speaking now…"
             speak(reply)
         } catch {
-            status = "خطأ: \(error.localizedDescription)"
+            status = "Error: \(error.localizedDescription)"
         }
     }
 
@@ -135,7 +135,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw AssistantError(message: "طلب الشبكة فشل (\(http.statusCode)): \(String(body.prefix(300)))")
+            throw AssistantError(message: "Network request failed (\(http.statusCode)): \(String(body.prefix(300)))")
         }
         return data
     }
@@ -150,11 +150,11 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         let settings = SettingsStore.shared
         let key = settings.sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            throw AssistantError(message: "أدخل مفتاح STT في إعدادات الهاتف أولًا")
+            throw AssistantError(message: "Enter your STT API key in Settings on iPhone first")
         }
         let base = normalizedBase(settings.sttBaseURL)
         guard let url = URL(string: "\(base)/audio/transcriptions") else {
-            throw AssistantError(message: "رابط STT غير صالح")
+            throw AssistantError(message: "The STT base URL is not valid")
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
@@ -188,8 +188,8 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     // MARK: - Chat reply
 
     private let systemPrompt = """
-    أنت مساعد صوتي في السيارة. أجب بالعربية باختصار شديد، في جملة أو جملتين، \
-    بدون قوائم أو رموز أو عناوين، لأن الرد سيُقرأ صوتيًا على السائق.
+    You are a voice assistant in a car. Reply in Arabic, very briefly, in one or two sentences, \
+    with no lists, symbols, or headings, because the reply will be read aloud to the driver.
     """
 
     private func chatReply(to transcript: String) async throws -> String {
@@ -235,11 +235,11 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     ) async throws -> String {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            throw AssistantError(message: "أدخل مفتاح خدمة الرد في إعدادات الهاتف أولًا")
+            throw AssistantError(message: "Enter your chat provider API key in Settings on iPhone first")
         }
         let base = normalizedBase(rawBase)
         guard !base.isEmpty, let url = URL(string: "\(base)/chat/completions") else {
-            throw AssistantError(message: "رابط خدمة الرد غير صالح")
+            throw AssistantError(message: "The chat provider base URL is not valid")
         }
 
         var request = URLRequest(url: url)
@@ -259,7 +259,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         let data = try await checkedData(from: request)
         let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
         guard let content = decoded.choices.first?.message.content, !content.isEmpty else {
-            throw AssistantError(message: "وصل رد فارغ من خدمة الرد")
+            throw AssistantError(message: "The chat provider returned an empty reply")
         }
         return cleaned(content)
     }
@@ -278,13 +278,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     private func geminiReply(model: String, apiKey rawKey: String, transcript: String) async throws -> String {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            throw AssistantError(message: "أدخل مفتاح Gemini في إعدادات الهاتف أولًا")
+            throw AssistantError(message: "Enter your Gemini API key in Settings on iPhone first")
         }
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(
             string: "https://generativelanguage.googleapis.com/v1beta/models/\(trimmedModel):generateContent"
         ) else {
-            throw AssistantError(message: "اسم نموذج Gemini غير صالح")
+            throw AssistantError(message: "The Gemini model name is not valid")
         }
 
         var request = URLRequest(url: url)
@@ -304,7 +304,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             .compactMap { $0.text }
             .joined(separator: " ") ?? ""
         guard !text.isEmpty else {
-            throw AssistantError(message: "وصل رد فارغ من Gemini")
+            throw AssistantError(message: "Gemini returned an empty reply")
         }
         return cleaned(text)
     }
@@ -344,7 +344,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         didFinish utterance: AVSpeechUtterance
     ) {
         Task { @MainActor in
-            AssistantEngine.shared.status = "جاهز — اضغط للتحدث"
+            AssistantEngine.shared.status = "Ready — tap to talk"
         }
     }
 
@@ -353,7 +353,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         didCancel utterance: AVSpeechUtterance
     ) {
         Task { @MainActor in
-            AssistantEngine.shared.status = "جاهز — اضغط للتحدث"
+            AssistantEngine.shared.status = "Ready — tap to talk"
         }
     }
 }

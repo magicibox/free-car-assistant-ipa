@@ -38,11 +38,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
         let title: String
         if state.isRecording {
-            title = "⏸ إيقاف وإرسال"
+            title = "⏸ Stop and send"
         } else if state.isBusy {
-            title = "… يعمل الآن"
+            title = "… Working"
         } else {
-            title = "▶ اضغط للتحدث"
+            title = "▶ Tap to talk"
         }
 
         let item = CPListItem(text: title, detailText: state.status)

@@ -8,22 +8,22 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("التحدث الآن") {
+                Section("Talk now") {
                     Text(engine.status)
-                    Button(engine.isRecording ? "إيقاف وإرسال" : "اضغط للتحدث") {
+                    Button(engine.isRecording ? "Stop and send" : "Tap to talk") {
                         engine.toggle()
                     }
                     .disabled(engine.isBusy && !engine.isRecording)
 
                     if !engine.lastTranscript.isEmpty {
-                        LabeledContent("سمعت", value: engine.lastTranscript)
+                        LabeledContent("Heard", value: engine.lastTranscript)
                     }
                     if !engine.lastReply.isEmpty {
-                        LabeledContent("الرد", value: engine.lastReply)
+                        LabeledContent("Reply", value: engine.lastReply)
                     }
                 }
 
-                Section("تحويل الصوت إلى نص (STT)") {
+                Section("Speech to text (STT)") {
                     TextField("Base URL", text: $settings.sttBaseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -36,8 +36,8 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("خدمة الرد") {
-                    Picker("المزود", selection: $settings.provider) {
+                Section("Chat reply provider") {
+                    Picker("Provider", selection: $settings.provider) {
                         ForEach(ChatProvider.allCases) { provider in
                             Text(provider.label).tag(provider)
                         }
@@ -68,7 +68,7 @@ struct SettingsView: View {
                         TextField("Model name", text: $settings.customModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Toggle("استخدم مفتاح STT نفسه", isOn: $settings.reuseSTTKeyForCustom)
+                        Toggle("Reuse the STT API key", isOn: $settings.reuseSTTKeyForCustom)
                         if !settings.reuseSTTKeyForCustom {
                             SecureField("API Key", text: $settings.customAPIKey)
                                 .textInputAutocapitalization(.never)
@@ -78,15 +78,15 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button("حفظ الإعدادات") {
+                    Button("Save settings") {
                         settings.save()
-                        savedMessage = "تم الحفظ — المفاتيح محفوظة في Keychain"
+                        savedMessage = "Saved — API keys are stored in Keychain"
                     }
                     if !savedMessage.isEmpty {
                         Text(savedMessage)
                             .foregroundStyle(.secondary)
                     }
-                    Text("لا توجد أي مفاتيح مدمجة في التطبيق. أدخل مفاتيحك أنت، وتُحفظ في Keychain على هذا الجهاز فقط.")
+                    Text("No API keys are built into the app. Enter your own keys; they are stored in Keychain on this device only.")
                         .foregroundStyle(.secondary)
                 }
             }
