@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>application-identifier</key>
+	<string>ABCDE12345.com.local.freecarassistant</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>ABCDE12345</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>ABCDE12345.com.local.freecarassistant</string>
+	</array>
 	<key>com.apple.developer.carplay-audio</key>
 	<true/>
 </dict>

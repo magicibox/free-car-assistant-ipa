@@ -41,14 +41,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         handleConnect(templateApplicationScene, interfaceController)
     }
 
-    func templateApplicationScene(
-        _ templateApplicationScene: CPTemplateApplicationScene,
-        didConnect interfaceController: CPInterfaceController,
-        to window: CPWindow
-    ) {
-        DiagnosticsLog.log("didConnect(interfaceController:to:)")
-        handleConnect(templateApplicationScene, interfaceController)
-    }
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -57,13 +49,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         handleDisconnect(interfaceController)
     }
 
-    func templateApplicationScene(
-        _ templateApplicationScene: CPTemplateApplicationScene,
-        didDisconnectInterfaceController interfaceController: CPInterfaceController,
-        from window: CPWindow
-    ) {
-        handleDisconnect(interfaceController)
-    }
 
     // MARK: - Connect / disconnect
 
