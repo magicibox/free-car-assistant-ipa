@@ -83,7 +83,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // main thread, before any audio session work.
         installRootTemplateOnce(
             stateTitle: "Ready",
-            tapTitle: "Tap to Speak",
+            tapTitle: "Speak",
             status: "Ready"
         )
 
@@ -150,16 +150,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             switch phase {
             case .idle:
                 stateTitle = "Ready"
-                tapTitle = "Tap to Speak"
+                tapTitle = "Speak"
             case .listening:
                 stateTitle = "Listening..."
-                tapTitle = "Stop Listening"
+                tapTitle = "Stop"
             case .thinking:
                 stateTitle = "Thinking..."
-                tapTitle = "Thinking..."
+                tapTitle = "Stop"
             case .speaking:
                 stateTitle = "Speaking..."
-                tapTitle = "Speaking..."
+                tapTitle = "Stop"
             }
 
             self.updateSectionsThrottled(
@@ -270,33 +270,18 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         tapTitle: String,
         status: String
     ) -> CPListSection {
-        let statusItem = CPListItem(
-            text: ascii(stateTitle),
+        let item = CPListItem(
+            text: ascii(tapTitle),
             detailText: ascii(status)
         )
-        statusItem.handler = { [weak self] _, completion in
+        item.handler = { [weak self] _, completion in
             _ = self
             Task { @MainActor in
                 AssistantEngine.shared.toggle()
             }
             completion()
         }
-
-        let tapItem = CPListItem(
-            text: ascii(tapTitle),
-            detailText: tapTitle == "Tap to Speak"
-                ? "Start hands-free listening"
-                : "Tap to interrupt this turn"
-        )
-        tapItem.handler = { [weak self] _, completion in
-            _ = self
-            Task { @MainActor in
-                AssistantEngine.shared.toggle()
-            }
-            completion()
-        }
-
-        return CPListSection(items: [statusItem, tapItem])
+        return CPListSection(items: [item])
     }
 
     /// Plain ASCII only for CarPlay row text.

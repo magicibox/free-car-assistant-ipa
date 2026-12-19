@@ -68,7 +68,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         case .idle:
             startHandsFreeTurn(isFollowUp: false)
         case .listening:
-            stopRecordingAndProcess()
+            stopRecordingAndProcess(reason: "manual")
         case .thinking, .speaking:
             interrupt()
         }
@@ -131,6 +131,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             Task { @MainActor in
                 guard let self else { return }
                 guard granted else {
+                    DiagnosticsLog.log("audio session error=microphone permission not granted")
                     self.followUpPending = false
                     self.becomeIdle(status: "Microphone permission is not granted")
                     return
@@ -149,6 +150,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
                 options: [.allowBluetooth, .defaultToSpeaker]
             )
             try session.setActive(true)
+            DiagnosticsLog.log("audio session active")
 
             // Short start chime before the microphone goes live, so the
             // driver knows when to speak and the chime is not recorded.
@@ -163,6 +165,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
                 self.beginRecording()
             }
         } catch {
+            DiagnosticsLog.log("audio session error=\(error.localizedDescription)")
             followUpPending = false
             becomeIdle(status: "Recording error: \(error.localizedDescription)")
         }
@@ -230,11 +233,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             isRecording = true
             phase = .listening
             status = isFollowUpTurn ? "Listening for a follow-up…" : "Listening…"
+            DiagnosticsLog.log("recording started")
             recordingStartedAt = Date()
             lastSpeechAt = nil
             hasDetectedSpeech = false
             startMetering()
         } catch {
+            DiagnosticsLog.log("recording error=\(error.localizedDescription)")
             followUpPending = false
             becomeIdle(status: "Recording error: \(error.localizedDescription)")
         }
@@ -266,13 +271,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         }
 
         if now.timeIntervalSince(startedAt) >= maxRecordingDuration {
-            stopRecordingAndProcess()
+            stopRecordingAndProcess(reason: "max")
             return
         }
 
         if hasDetectedSpeech, let lastSpeechAt,
            now.timeIntervalSince(lastSpeechAt) >= silenceInterval {
-            stopRecordingAndProcess()
+            stopRecordingAndProcess(reason: "silence")
             return
         }
 
@@ -284,6 +289,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     }
 
     private func cancelRecordingSilently() {
+        DiagnosticsLog.log("recording stopped bytes=0 reason=silence")
         stopMetering()
         recorder?.stop()
         recorder = nil
@@ -297,7 +303,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         becomeIdle()
     }
 
-    private func stopRecordingAndProcess() {
+    private func stopRecordingAndProcess(reason: String) {
         stopMetering()
         recorder?.stop()
         recorder = nil
@@ -308,6 +314,8 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             return
         }
         recordingURL = nil
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        DiagnosticsLog.log("recording stopped bytes=\(bytes) reason=\(reason)")
         isBusy = true
         phase = .thinking
         processTask = Task {
@@ -324,7 +332,14 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         do {
             phase = .thinking
             status = "Transcribing speech…"
-            let transcript = try await transcribe(audioURL: audioURL)
+            let transcript: String
+            do {
+                transcript = try await transcribe(audioURL: audioURL)
+                DiagnosticsLog.log("stt ok chars=\(transcript.count)")
+            } catch {
+                DiagnosticsLog.log("stt error=\(error.localizedDescription)")
+                throw error
+            }
             try Task.checkCancellation()
             lastTranscript = transcript
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -332,7 +347,14 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             }
 
             status = "Thinking of a reply…"
-            let reply = try await chatReply(to: transcript)
+            let reply: String
+            do {
+                reply = try await chatReply(to: transcript)
+                DiagnosticsLog.log("llm ok chars=\(reply.count)")
+            } catch {
+                DiagnosticsLog.log("llm error=\(error.localizedDescription)")
+                throw error
+            }
             try Task.checkCancellation()
             lastReply = reply
 
@@ -561,7 +583,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             try session.setActive(true)
         } catch {
             DiagnosticsLog.log(
-                "tts audio session error=\(error.localizedDescription)"
+                "tts error=\(error.localizedDescription)"
             )
         }
 
