@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var engine = AssistantEngine.shared
     @State private var savedMessage = ""
+    @State private var diagnosticsLog = ""
 
     var body: some View {
         NavigationStack {
@@ -97,8 +99,28 @@ struct SettingsView: View {
                     Text("No API keys are built into the app. Enter your own keys; they are stored in Keychain on this device only.")
                         .foregroundStyle(.secondary)
                 }
+
+                Section("Diagnostics") {
+                    Text(diagnosticsLog.isEmpty ? "No diagnostic log yet. Open CarAssist on CarPlay, then return here." : diagnosticsLog)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button("Copy Log") {
+                        UIPasteboard.general.string = diagnosticsLog
+                        savedMessage = "Diagnostic log copied"
+                    }
+                    Button("Refresh Log") {
+                        diagnosticsLog = DiagnosticsLog.read()
+                    }
+                    Button("Clear Log", role: .destructive) {
+                        DiagnosticsLog.clear()
+                        diagnosticsLog = ""
+                    }
+                }
             }
-            .navigationTitle("FreeCarAssistant")
+            .navigationTitle("CarAssist")
+            .onAppear {
+                diagnosticsLog = DiagnosticsLog.read()
+            }
         }
     }
 }

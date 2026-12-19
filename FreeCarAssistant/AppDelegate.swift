@@ -1,3 +1,4 @@
+import CarPlay
 import UIKit
 import SwiftUI
 
@@ -17,11 +18,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
+        DiagnosticsLog.log(
+            "configForConnecting role=\(connectingSceneSession.role.rawValue)"
+        )
+
         if connectingSceneSession.role == .carTemplateApplication {
             let configuration = UISceneConfiguration(
                 name: "CarPlay Configuration",
                 sessionRole: connectingSceneSession.role
             )
+            configuration.sceneClass = CPTemplateApplicationScene.self
             configuration.delegateClass = CarPlaySceneDelegate.self
             return configuration
         }
@@ -30,6 +36,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             name: "Default Configuration",
             sessionRole: connectingSceneSession.role
         )
+        configuration.sceneClass = UIWindowScene.self
         configuration.delegateClass = PhoneSceneDelegate.self
         return configuration
     }

@@ -79,6 +79,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     func startHandsFreeTurn(isFollowUp: Bool) {
         SettingsStore.shared.reloadEmptyKeysFromKeychain()
         guard phase == .idle, !isRecording, !isBusy else { return }
+        DiagnosticsLog.log("startHandsFreeTurn isFollowUp=\(isFollowUp)")
         isFollowUpTurn = isFollowUp
         followUpPending = !isFollowUp
         phase = .listening

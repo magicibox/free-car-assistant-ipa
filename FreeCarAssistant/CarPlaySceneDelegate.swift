@@ -10,10 +10,21 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: - CPTemplateApplicationSceneDelegate (both connect variants)
 
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        DiagnosticsLog.log(
+            "scene willConnectTo role=\(session.role.rawValue) sceneClass=\(type(of: scene))"
+        )
+    }
+
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
         didConnect interfaceController: CPInterfaceController
     ) {
+        DiagnosticsLog.log("didConnect(interfaceController:)")
         handleConnect(interfaceController)
     }
 
@@ -22,6 +33,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController,
         to window: CPWindow
     ) {
+        DiagnosticsLog.log("didConnect(interfaceController:to:)")
         handleConnect(interfaceController)
     }
 
@@ -69,8 +81,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
         // Only after the root template is in place, auto-start hands-free
         // listening (start chime, then AVAudioSession + microphone).
+        DiagnosticsLog.log("auto-start listening scheduled")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard self?.interfaceController === interfaceController else { return }
+            guard self?.interfaceController === interfaceController else {
+                DiagnosticsLog.log("auto-start skipped: scene disconnected")
+                return
+            }
+            DiagnosticsLog.log("auto-start listening starting")
             Task { @MainActor in
                 AssistantEngine.shared.startHandsFreeTurn(isFollowUp: false)
             }
@@ -160,11 +177,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 title: "CarAssist",
                 sections: [section]
             )
+            DiagnosticsLog.log("setRootTemplate called")
             interfaceController.setRootTemplate(
                 listTemplate,
-                animated: false,
-                completion: nil
-            )
+                animated: false
+            ) { success, error in
+                DiagnosticsLog.log(
+                    "setRootTemplate completion success=\(success) error=\(error?.localizedDescription ?? "none")"
+                )
+            }
         }
 
         if Thread.isMainThread {
