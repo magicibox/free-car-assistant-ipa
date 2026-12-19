@@ -1,11 +1,11 @@
 import CarPlay
 import UIKit
 
+@objc(CarPlaySceneDelegate)
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+    /// Strong reference: the interface controller must not be deallocated
+    /// while the CarPlay scene is connected.
     private var interfaceController: CPInterfaceController?
-    private var voiceTemplate: CPVoiceControlTemplate?
-    private var isVoiceTemplatePresented = false
-    private var voicePresentationFailed = false
     private var lastRootKey = ""
 
     func templateApplicationScene(
@@ -13,18 +13,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = interfaceController
-        voicePresentationFailed = false
+        lastRootKey = ""
+
         Task { @MainActor in
             AssistantEngine.shared.onStatusChange = { [weak self] in
                 self?.refresh()
             }
         }
+
+        // Immediately install a standard CPListTemplate as the root
+        // template on the main thread. CPVoiceControlTemplate is not used
+        // as (or over) the root template on iOS 17, where presenting it
+        // for the audio category can leave a black screen.
         refresh()
 
-        // Hands-free: tapping the FreeCarAssistant icon on CarPlay connects
-        // this scene, so start listening immediately (start chime first).
-        Task { @MainActor in
-            AssistantEngine.shared.startHandsFreeTurn(isFollowUp: false)
+        // Only after the root template is in place, auto-start hands-free
+        // listening (start chime, then AVAudioSession + microphone), so
+        // audio setup never blocks scene rendering.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard self?.interfaceController != nil else { return }
+            Task { @MainActor in
+                AssistantEngine.shared.startHandsFreeTurn(isFollowUp: false)
+            }
         }
     }
 
@@ -33,52 +43,18 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
-        voiceTemplate = nil
-        isVoiceTemplatePresented = false
+        lastRootKey = ""
         Task { @MainActor in
             AssistantEngine.shared.onStatusChange = nil
             AssistantEngine.shared.stopAll()
         }
     }
 
-    // MARK: - Templates
-
-    private func makeVoiceTemplate() -> CPVoiceControlTemplate {
-        if let voiceTemplate {
-            return voiceTemplate
-        }
-        let states = [
-            CPVoiceControlState(
-                identifier: AssistantPhase.listening.rawValue,
-                titleVariants: ["Listening"],
-                image: UIImage(systemName: "mic.fill"),
-                repeats: true
-            ),
-            CPVoiceControlState(
-                identifier: AssistantPhase.thinking.rawValue,
-                titleVariants: ["Thinking"],
-                image: UIImage(systemName: "ellipsis"),
-                repeats: true
-            ),
-            CPVoiceControlState(
-                identifier: AssistantPhase.speaking.rawValue,
-                titleVariants: ["Speaking"],
-                image: UIImage(systemName: "speaker.wave.2.fill"),
-                repeats: true
-            ),
-            CPVoiceControlState(
-                identifier: AssistantPhase.idle.rawValue,
-                titleVariants: ["Ready"],
-                image: UIImage(systemName: "mic"),
-                repeats: false
-            )
-        ]
-        let template = CPVoiceControlTemplate(voiceControlStates: states)
-        voiceTemplate = template
-        return template
-    }
+    // MARK: - Root list template
 
     private func refresh() {
+        guard interfaceController != nil else { return }
+
         let state = MainActor.assumeIsolated {
             (
                 status: AssistantEngine.shared.status,
@@ -86,65 +62,58 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             )
         }
 
-        // Root list template: the single tap action to start, send early,
-        // or interrupt a turn at any time.
-        let title: String
+        let stateTitle: String
+        let tapTitle: String
         switch state.phase {
         case .idle:
-            title = "▶ Tap to talk"
+            stateTitle = "Ready"
+            tapTitle = "Tap to Speak"
         case .listening:
-            title = "⏸ Listening — tap to send"
+            stateTitle = "Listening..."
+            tapTitle = "Stop Listening"
         case .thinking:
-            title = "… Thinking — tap to interrupt"
+            stateTitle = "Thinking..."
+            tapTitle = "Thinking..."
         case .speaking:
-            title = "🔊 Speaking — tap to interrupt"
+            stateTitle = "Speaking..."
+            tapTitle = "Speaking..."
         }
 
-        let item = CPListItem(text: title, detailText: state.status)
-        item.handler = { _, completion in
+        let rootKey = stateTitle + "|" + tapTitle + "|" + state.status
+        guard rootKey != lastRootKey else { return }
+        lastRootKey = rootKey
+
+        let statusItem = CPListItem(text: stateTitle, detailText: state.status)
+        statusItem.handler = { _, completion in
             Task { @MainActor in
                 AssistantEngine.shared.toggle()
             }
             completion()
         }
 
-        let rootKey = title + "|" + state.status
-        if rootKey != lastRootKey, !isVoiceTemplatePresented {
-            lastRootKey = rootKey
-            let section = CPListSection(items: [item])
-            let listTemplate = CPListTemplate(title: "FreeCarAssistant", sections: [section])
-            interfaceController?.setRootTemplate(listTemplate, animated: false, completion: nil)
+        let tapItem = CPListItem(
+            text: tapTitle,
+            detailText: state.phase == .idle
+                ? "Start hands-free listening"
+                : "Tap to interrupt this turn"
+        )
+        tapItem.handler = { _, completion in
+            Task { @MainActor in
+                AssistantEngine.shared.toggle()
+            }
+            completion()
         }
 
-        // Voice control template: clean English listening / thinking /
-        // speaking / idle states while a turn is active.
-        if state.phase == .idle {
-            if isVoiceTemplatePresented {
-                isVoiceTemplatePresented = false
-                lastRootKey = ""
-                interfaceController?.dismissTemplate(animated: true, completion: nil)
-                refresh()
-            }
-            return
-        }
-
-        let template = makeVoiceTemplate()
-        if isVoiceTemplatePresented {
-            template.activateVoiceControlState(withIdentifier: state.phase.rawValue)
-        } else if !voicePresentationFailed {
-            isVoiceTemplatePresented = true
-            interfaceController?.presentTemplate(template, animated: true) { [weak self] _, error in
-                guard let self else { return }
-                if error != nil {
-                    // Some CarPlay categories reject the voice template;
-                    // the list template above remains fully functional.
-                    self.isVoiceTemplatePresented = false
-                    self.voicePresentationFailed = true
-                } else {
-                    template.activateVoiceControlState(withIdentifier: state.phase.rawValue)
-                }
-            }
-        }
+        let section = CPListSection(items: [statusItem, tapItem])
+        let rootListTemplate = CPListTemplate(
+            title: "FreeCarAssistant",
+            sections: [section]
+        )
+        interfaceController?.setRootTemplate(
+            rootListTemplate,
+            animated: false,
+            completion: nil
+        )
 
         // Keep the Now Playing template available for the spoken reply.
         _ = CPNowPlayingTemplate.shared

@@ -35,6 +35,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
+@objc(PhoneSceneDelegate)
 final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
