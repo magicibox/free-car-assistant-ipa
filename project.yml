@@ -36,6 +36,15 @@ targets:
         script: |
           /usr/bin/env -i PATH="$PATH" HOME="$HOME" /usr/bin/swift "$SRCROOT/Scripts/generate-icons.swift" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
         basedOnDependencyAnalysis: false
+      - name: Print Toolchain SDKs
+        script: |
+          echo "=== xcodebuild -version ==="
+          xcodebuild -version || true
+          echo "=== xcodebuild -showsdks ==="
+          xcodebuild -showsdks || true
+          echo "=== Installed Xcode apps ==="
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+        basedOnDependencyAnalysis: false
 schemes:
   FreeCarAssistant:
     build:
