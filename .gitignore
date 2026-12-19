@@ -1,0 +1,5 @@
+build/
+Payload/
+*.ipa
+FreeCarAssistant.xcodeproj/
+.DS_Store
