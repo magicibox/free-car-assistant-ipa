@@ -45,6 +45,10 @@ struct SettingsView: View {
 
                     switch settings.provider {
                     case .groq:
+                        TextField("Base URL", text: $settings.groqBaseURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
                         TextField("Model", text: $settings.groqModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

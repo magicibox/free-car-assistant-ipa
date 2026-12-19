@@ -6,11 +6,21 @@ struct AssistantError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum AssistantPhase: String {
+    case idle
+    case listening
+    case thinking
+    case speaking
+}
+
 @MainActor
 final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     static let shared = AssistantEngine()
 
     @Published var status: String = "Ready — tap to talk" {
+        didSet { onStatusChange?() }
+    }
+    @Published var phase: AssistantPhase = .idle {
         didSet { onStatusChange?() }
     }
     @Published var isRecording = false {
@@ -25,32 +35,78 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
     private let synthesizer = AVSpeechSynthesizer()
+    private var chimePlayer: AVAudioPlayer?
+    private var meteringTimer: Timer?
+    private var processTask: Task<Void, Never>?
+
+    /// True while a hands-free CarPlay session may listen for one follow-up
+    /// turn automatically after speaking a reply.
+    private var followUpPending = false
+    private var isFollowUpTurn = false
+
+    private var recordingStartedAt: Date?
+    private var lastSpeechAt: Date?
+    private var hasDetectedSpeech = false
+
+    private let silenceInterval: TimeInterval = 1.8
+    private let maxRecordingDuration: TimeInterval = 30
+    private let noSpeechTimeout: TimeInterval = 8
+    private let speechThresholdDB: Float = -35
 
     private override init() {
         super.init()
         synthesizer.delegate = self
     }
 
+    // MARK: - Turn control
+
+    /// Single tap action: start a turn when idle, send early while
+    /// listening, or interrupt while thinking/speaking.
     func toggle() {
         SettingsStore.shared.save()
-        if isRecording {
+        switch phase {
+        case .idle:
+            startHandsFreeTurn(isFollowUp: false)
+        case .listening:
             stopRecordingAndProcess()
-        } else if !isBusy {
-            startRecording()
+        case .thinking, .speaking:
+            interrupt()
         }
     }
 
-    /// Stops any recording or speech and releases the audio session.
-    /// Called when CarPlay disconnects so the car audio returns to idle.
-    func stopAll() {
+    /// Auto-start used when the CarPlay scene connects, and for the one
+    /// automatic follow-up turn after a spoken reply.
+    func startHandsFreeTurn(isFollowUp: Bool) {
+        SettingsStore.shared.save()
+        guard phase == .idle, !isRecording, !isBusy else { return }
+        isFollowUpTurn = isFollowUp
+        followUpPending = !isFollowUp
+        phase = .listening
+        status = isFollowUp ? "Listening for a follow-up…" : "Listening…"
+        playStartChimeThenRecord()
+    }
+
+    func interrupt() {
+        processTask?.cancel()
+        processTask = nil
+        followUpPending = false
+        isFollowUpTurn = false
+        stopMetering()
         recorder?.stop()
         recorder = nil
         recordingURL = nil
         isRecording = false
         isBusy = false
         synthesizer.stopSpeaking(at: .immediate)
+        phase = .idle
         status = "Ready — tap to talk"
         deactivateAudioSession()
+    }
+
+    /// Stops any recording or speech and releases the audio session.
+    /// Called when CarPlay disconnects so the car audio returns to idle.
+    func stopAll() {
+        interrupt()
     }
 
     private func deactivateAudioSession() {
@@ -60,32 +116,101 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         )
     }
 
-    // MARK: - Recording
+    private func becomeIdle(status: String = "Ready — tap to talk") {
+        phase = .idle
+        isBusy = false
+        self.status = status
+        deactivateAudioSession()
+    }
 
-    private func startRecording() {
+    // MARK: - Start chime
+
+    private func playStartChimeThenRecord() {
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
                 guard granted else {
-                    self.status = "Microphone permission is not granted"
-                    self.deactivateAudioSession()
+                    self.followUpPending = false
+                    self.becomeIdle(status: "Microphone permission is not granted")
                     return
                 }
-                self.beginRecording()
+                self.configureRecordingSessionAndChime()
             }
         }
     }
 
-    private func beginRecording() {
+    private func configureRecordingSessionAndChime() {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playAndRecord,
-                mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                mode: .voiceChat,
+                options: [.allowBluetooth, .defaultToSpeaker]
             )
             try session.setActive(true)
 
+            // Short start chime before the microphone goes live, so the
+            // driver knows when to speak and the chime is not recorded.
+            if let player = try? AVAudioPlayer(data: Self.chimeWAVData()) {
+                chimePlayer = player
+                player.prepareToPlay()
+                player.play()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard self.phase == .listening, !self.isRecording else { return }
+                self.beginRecording()
+            }
+        } catch {
+            followUpPending = false
+            becomeIdle(status: "Recording error: \(error.localizedDescription)")
+        }
+    }
+
+    /// Generates a short 880 Hz sine chime as in-memory WAV data.
+    private static func chimeWAVData() -> Data {
+        let sampleRate = 44_100
+        let duration = 0.18
+        let frameCount = Int(Double(sampleRate) * duration)
+        var samples = Data()
+        for frame in 0..<frameCount {
+            let time = Double(frame) / Double(sampleRate)
+            let envelope = 1.0 - (Double(frame) / Double(frameCount))
+            let value = sin(2 * Double.pi * 880 * time) * envelope * 0.35
+            var sample = Int16(max(-1, min(1, value)) * Double(Int16.max)).littleEndian
+            withUnsafeBytes(of: &sample) { samples.append(contentsOf: $0) }
+        }
+
+        var wav = Data()
+        func appendString(_ string: String) { wav.append(Data(string.utf8)) }
+        func appendUInt32(_ value: UInt32) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
+        }
+        func appendUInt16(_ value: UInt16) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
+        }
+        appendString("RIFF")
+        appendUInt32(UInt32(36 + samples.count))
+        appendString("WAVEfmt ")
+        appendUInt32(16)
+        appendUInt16(1) // PCM
+        appendUInt16(1) // mono
+        appendUInt32(UInt32(sampleRate))
+        appendUInt32(UInt32(sampleRate * 2))
+        appendUInt16(2)
+        appendUInt16(16)
+        appendString("data")
+        appendUInt32(UInt32(samples.count))
+        wav.append(samples)
+        return wav
+    }
+
+    // MARK: - Recording with silence detection
+
+    private func beginRecording() {
+        do {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("recording-\(UUID().uuidString).m4a")
             let settings: [String: Any] = [
@@ -102,26 +227,93 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             self.recorder = recorder
             self.recordingURL = url
             isRecording = true
-            status = "Recording — tap again to send"
+            phase = .listening
+            status = isFollowUpTurn ? "Listening for a follow-up…" : "Listening…"
+            recordingStartedAt = Date()
+            lastSpeechAt = nil
+            hasDetectedSpeech = false
+            startMetering()
         } catch {
-            status = "Recording error: \(error.localizedDescription)"
-            deactivateAudioSession()
+            followUpPending = false
+            becomeIdle(status: "Recording error: \(error.localizedDescription)")
         }
     }
 
+    private func startMetering() {
+        stopMetering()
+        meteringTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkSilence()
+            }
+        }
+    }
+
+    private func stopMetering() {
+        meteringTimer?.invalidate()
+        meteringTimer = nil
+    }
+
+    private func checkSilence() {
+        guard isRecording, let recorder, let startedAt = recordingStartedAt else { return }
+        recorder.updateMeters()
+        let level = recorder.averagePower(forChannel: 0)
+        let now = Date()
+
+        if level > speechThresholdDB {
+            hasDetectedSpeech = true
+            lastSpeechAt = now
+        }
+
+        if now.timeIntervalSince(startedAt) >= maxRecordingDuration {
+            stopRecordingAndProcess()
+            return
+        }
+
+        if hasDetectedSpeech, let lastSpeechAt,
+           now.timeIntervalSince(lastSpeechAt) >= silenceInterval {
+            stopRecordingAndProcess()
+            return
+        }
+
+        if !hasDetectedSpeech, now.timeIntervalSince(startedAt) >= noSpeechTimeout {
+            // Silence with no speech at all (including a silent follow-up
+            // turn): stop cleanly without calling the APIs.
+            cancelRecordingSilently()
+        }
+    }
+
+    private func cancelRecordingSilently() {
+        stopMetering()
+        recorder?.stop()
+        recorder = nil
+        if let url = recordingURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        recordingURL = nil
+        isRecording = false
+        followUpPending = false
+        isFollowUpTurn = false
+        becomeIdle()
+    }
+
     private func stopRecordingAndProcess() {
+        stopMetering()
         recorder?.stop()
         recorder = nil
         isRecording = false
         guard let url = recordingURL else {
-            status = "No recording available"
+            followUpPending = false
+            becomeIdle(status: "No recording available")
             return
         }
         recordingURL = nil
         isBusy = true
-        Task {
+        phase = .thinking
+        processTask = Task {
             await process(audioURL: url)
-            isBusy = false
+            if !Task.isCancelled {
+                isBusy = false
+            }
         }
     }
 
@@ -129,8 +321,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
     private func process(audioURL: URL) async {
         do {
+            phase = .thinking
             status = "Transcribing speech…"
             let transcript = try await transcribe(audioURL: audioURL)
+            try Task.checkCancellation()
             lastTranscript = transcript
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantError(message: "I did not hear anything clearly")
@@ -138,13 +332,18 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
             status = "Thinking of a reply…"
             let reply = try await chatReply(to: transcript)
+            try Task.checkCancellation()
             lastReply = reply
 
+            phase = .speaking
             status = "Speaking now…"
             speak(reply)
+        } catch is CancellationError {
+            // Interrupted by the driver; interrupt() already reset state.
         } catch {
-            status = "Error: \(error.localizedDescription)"
-            deactivateAudioSession()
+            followUpPending = false
+            isFollowUpTurn = false
+            becomeIdle(status: "Error: \(error.localizedDescription)")
         }
     }
 
@@ -194,7 +393,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             body.append(Data("\(value)\r\n".utf8))
         }
         appendField(name: "model", value: settings.sttModel)
-        appendField(name: "language", value: "ar")
+        // No language field: Whisper auto-detects Arabic or English speech.
 
         let audioData = try Data(contentsOf: audioURL)
         body.append(Data("--\(boundary)\r\n".utf8))
@@ -211,8 +410,9 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     // MARK: - Chat reply
 
     private let systemPrompt = """
-    You are a voice assistant in a car. Reply in Arabic, very briefly, in one or two sentences, \
-    with no lists, symbols, or headings, because the reply will be read aloud to the driver.
+    You are a voice assistant in a car. Reply in the same language the driver used, \
+    Arabic or English, very briefly, in one or two sentences, with no lists, symbols, \
+    or headings, because the reply will be read aloud to the driver.
     """
 
     private func chatReply(to transcript: String) async throws -> String {
@@ -220,7 +420,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         switch settings.provider {
         case .groq:
             return try await openAICompatibleReply(
-                baseURL: "https://api.groq.com/openai/v1",
+                baseURL: settings.groqBaseURL,
                 model: settings.groqModel,
                 apiKey: settings.groqAPIKey,
                 transcript: transcript
@@ -357,7 +557,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "ar-SA")
+        // Auto-detect Arabic or English reply voice from the reply text.
+        let containsArabic = text.unicodeScalars.contains {
+            (0x0600...0x06FF).contains(Int($0.value))
+        }
+        utterance.voice = AVSpeechSynthesisVoice(
+            language: containsArabic ? "ar-SA" : "en-US"
+        )
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         synthesizer.speak(utterance)
     }
@@ -367,8 +573,16 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         didFinish utterance: AVSpeechUtterance
     ) {
         Task { @MainActor in
-            AssistantEngine.shared.status = "Ready — tap to talk"
-            AssistantEngine.shared.deactivateAudioSession()
+            let engine = AssistantEngine.shared
+            if engine.followUpPending {
+                // Automatically listen for one follow-up turn.
+                engine.phase = .idle
+                engine.isBusy = false
+                engine.startHandsFreeTurn(isFollowUp: true)
+            } else {
+                engine.isFollowUpTurn = false
+                engine.becomeIdle()
+            }
         }
     }
 
@@ -377,8 +591,12 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         didCancel utterance: AVSpeechUtterance
     ) {
         Task { @MainActor in
-            AssistantEngine.shared.status = "Ready — tap to talk"
-            AssistantEngine.shared.deactivateAudioSession()
+            let engine = AssistantEngine.shared
+            engine.followUpPending = false
+            engine.isFollowUpTurn = false
+            if engine.phase == .speaking {
+                engine.becomeIdle()
+            }
         }
     }
 }

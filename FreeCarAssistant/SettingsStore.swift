@@ -70,6 +70,7 @@ final class SettingsStore: ObservableObject {
 
     @Published var provider: ChatProvider
 
+    @Published var groqBaseURL: String
     @Published var groqModel: String
     @Published var groqAPIKey: String
 
@@ -89,6 +90,7 @@ final class SettingsStore: ObservableObject {
 
         provider = ChatProvider(rawValue: defaults.string(forKey: "chatProvider") ?? "") ?? .groq
 
+        groqBaseURL = defaults.string(forKey: "groqBaseURL") ?? "https://api.groq.com/openai/v1"
         groqModel = defaults.string(forKey: "groqModel") ?? "qwen/qwen3.8-27b"
         groqAPIKey = Keychain.read(key: "groqAPIKey")
 
@@ -106,6 +108,7 @@ final class SettingsStore: ObservableObject {
         defaults.set(sttBaseURL, forKey: "sttBaseURL")
         defaults.set(sttModel, forKey: "sttModel")
         defaults.set(provider.rawValue, forKey: "chatProvider")
+        defaults.set(groqBaseURL, forKey: "groqBaseURL")
         defaults.set(groqModel, forKey: "groqModel")
         defaults.set(geminiModel, forKey: "geminiModel")
         defaults.set(customBaseURL, forKey: "customBaseURL")
