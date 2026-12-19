@@ -8,6 +8,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var interfaceController: CPInterfaceController?
     private var templateApplicationScene: CPTemplateApplicationScene?
     private var rootListTemplate: CPListTemplate?
+    private var tabBarTemplate: CPTabBarTemplate?
     private var didInstallRootTemplate = false
     private var lastSectionKey = ""
     private var lastSectionUpdate = Date.distantPast
@@ -129,6 +130,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = nil
         self.templateApplicationScene = nil
         rootListTemplate = nil
+        tabBarTemplate = nil
         didInstallRootTemplate = false
         lastSectionKey = ""
         Task { @MainActor in
@@ -195,11 +197,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 title: "CarAssist",
                 sections: [section]
             )
+            listTemplate.tabTitle = "CarAssist"
+            listTemplate.tabImage = UIImage(systemName: "mic.fill")
             self.rootListTemplate = listTemplate
+
+            let tabBarTemplate = CPTabBarTemplate(templates: [listTemplate])
+            self.tabBarTemplate = tabBarTemplate
 
             DiagnosticsLog.log("setRootTemplate called")
             interfaceController.setRootTemplate(
-                listTemplate,
+                tabBarTemplate,
                 animated: false
             ) { success, error in
                 DiagnosticsLog.log(

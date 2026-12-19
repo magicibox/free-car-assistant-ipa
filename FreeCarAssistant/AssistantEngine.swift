@@ -496,6 +496,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model,
             "temperature": 0.3,
+            "max_tokens": 350,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": transcript]
@@ -541,7 +542,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "systemInstruction": ["parts": [["text": systemPrompt]]],
             "contents": [["role": "user", "parts": [["text": transcript]]]],
-            "generationConfig": ["temperature": 0.3]
+            "generationConfig": ["temperature": 0.3, "maxOutputTokens": 350]
         ])
 
         let data = try await checkedData(from: request)
@@ -582,9 +583,29 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             )
             try session.setActive(true)
         } catch {
+            let nsError = error as NSError
             DiagnosticsLog.log(
                 "tts error=\(error.localizedDescription)"
             )
+            // 560557684 = AVAudioSessionErrorCodeCannotInterruptOthers:
+            // a non-mixable session cannot activate while backgrounded.
+            // Retry once with a mixable session so TTS still speaks.
+            if nsError.code == 560557684 {
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(
+                        .playback,
+                        mode: .spokenAudio,
+                        options: [.mixWithOthers, .duckOthers]
+                    )
+                    try session.setActive(true)
+                    DiagnosticsLog.log("tts retry 560557684 mixWithOthers active")
+                } catch {
+                    DiagnosticsLog.log(
+                        "tts retry error=\(error.localizedDescription)"
+                    )
+                }
+            }
         }
 
         synthesizer.stopSpeaking(at: .immediate)
