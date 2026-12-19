@@ -16,6 +16,7 @@ targets:
           - "CarPlay.entitlements"
     dependencies:
       - sdk: CarPlay.framework
+      - sdk: AppIntents.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.freecarassistant
@@ -29,6 +30,12 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: "NO"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    postBuildScripts:
+      - name: Generate App Icons
+        script: |
+          swift "$SRCROOT/Scripts/generate-icons.swift" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+        basedOnDependencyAnalysis: false
 schemes:
   FreeCarAssistant:
     build:

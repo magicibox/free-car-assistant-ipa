@@ -86,7 +86,7 @@ struct SettingsView: View {
                         settings.save()
                         savedMessage = "Saved — API keys are stored in Keychain"
                     }
-                    Button("Clear saved API keys", role: .destructive) {
+                    Button("Clear Keys", role: .destructive) {
                         settings.clearSavedKeys()
                         savedMessage = "Saved API keys cleared from Keychain"
                     }
