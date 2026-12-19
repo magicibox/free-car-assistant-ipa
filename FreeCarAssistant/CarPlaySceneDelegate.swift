@@ -3,10 +3,14 @@ import UIKit
 
 @objc(CarPlaySceneDelegate)
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
-    /// Strong reference: the interface controller must not be deallocated
-    /// while the CarPlay scene is connected.
+    /// Strong references: neither the interface controller nor the root
+    /// template may be deallocated while the CarPlay scene is connected.
     private var interfaceController: CPInterfaceController?
-    private var lastRootKey = ""
+    private var rootListTemplate: CPListTemplate?
+    private var didInstallRootTemplate = false
+    private var lastSectionKey = ""
+    private var lastSectionUpdate = Date.distantPast
+    private var pendingSectionUpdate: DispatchWorkItem?
 
     // MARK: - CPTemplateApplicationSceneDelegate (both connect variants)
 
@@ -55,23 +59,32 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     // MARK: - Connect / disconnect
 
     private func handleConnect(_ interfaceController: CPInterfaceController) {
-        // Both delegate variants can fire for one connection; only the
-        // first one installs the root template and starts listening.
         if self.interfaceController === interfaceController {
             return
         }
         self.interfaceController = interfaceController
-        lastRootKey = ""
+        didInstallRootTemplate = false
+        rootListTemplate = nil
+        lastSectionKey = ""
 
-        // Synchronously install a non-empty CPListTemplate root on the
-        // main thread before any audio session work. The initial template
-        // is built without touching the main-actor engine, so nothing can
-        // block or trap scene rendering.
-        installRootTemplate(
+        // Install the root template exactly once, synchronously on the
+        // main thread, before any audio session work.
+        installRootTemplateOnce(
             stateTitle: "Ready",
             tapTitle: "Tap to Speak",
             status: "Ready"
         )
+
+        // Diagnostic snapshot shortly after connect.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, let controller = self.interfaceController else { return }
+            let rootClass = controller.rootTemplate.map {
+                String(describing: type(of: $0))
+            } ?? "none"
+            DiagnosticsLog.log(
+                "templates.count=\(controller.templates.count) rootTemplate=\(rootClass)"
+            )
+        }
 
         Task { @MainActor in
             AssistantEngine.shared.onStatusChange = { [weak self] in
@@ -79,8 +92,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
         }
 
-        // Only after the root template is in place, auto-start hands-free
-        // listening (start chime, then AVAudioSession + microphone).
         DiagnosticsLog.log("auto-start listening scheduled")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard self?.interfaceController === interfaceController else {
@@ -96,15 +107,19 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func handleDisconnect(_ interfaceController: CPInterfaceController) {
         guard self.interfaceController === interfaceController else { return }
+        pendingSectionUpdate?.cancel()
+        pendingSectionUpdate = nil
         self.interfaceController = nil
-        lastRootKey = ""
+        rootListTemplate = nil
+        didInstallRootTemplate = false
+        lastSectionKey = ""
         Task { @MainActor in
             AssistantEngine.shared.onStatusChange = nil
             AssistantEngine.shared.stopAll()
         }
     }
 
-    // MARK: - Root list template
+    // MARK: - Root template (installed once) and section updates
 
     private func refresh() {
         Task { @MainActor [weak self] in
@@ -129,7 +144,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 tapTitle = "Speaking..."
             }
 
-            self.installRootTemplate(
+            self.updateSectionsThrottled(
                 stateTitle: stateTitle,
                 tapTitle: tapTitle,
                 status: status
@@ -137,46 +152,33 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    private func installRootTemplate(
+    private func installRootTemplateOnce(
         stateTitle: String,
         tapTitle: String,
         status: String
     ) {
         let install = { [weak self] in
-            guard let self, let interfaceController = self.interfaceController else {
+            guard let self,
+                  let interfaceController = self.interfaceController,
+                  !self.didInstallRootTemplate else {
                 return
             }
+            self.didInstallRootTemplate = true
 
-            let rootKey = stateTitle + "|" + tapTitle + "|" + status
-            guard rootKey != self.lastRootKey else { return }
-            self.lastRootKey = rootKey
-
-            let statusItem = CPListItem(text: stateTitle, detailText: status)
-            statusItem.handler = { _, completion in
-                Task { @MainActor in
-                    AssistantEngine.shared.toggle()
-                }
-                completion()
-            }
-
-            let tapItem = CPListItem(
-                text: tapTitle,
-                detailText: tapTitle == "Tap to Speak"
-                    ? "Start hands-free listening"
-                    : "Tap to interrupt this turn"
+            let section = self.makeSection(
+                stateTitle: stateTitle,
+                tapTitle: tapTitle,
+                status: status
             )
-            tapItem.handler = { _, completion in
-                Task { @MainActor in
-                    AssistantEngine.shared.toggle()
-                }
-                completion()
-            }
+            self.lastSectionKey = stateTitle + "|" + tapTitle + "|" + status
+            self.lastSectionUpdate = Date()
 
-            let section = CPListSection(items: [statusItem, tapItem])
             let listTemplate = CPListTemplate(
                 title: "CarAssist",
                 sections: [section]
             )
+            self.rootListTemplate = listTemplate
+
             DiagnosticsLog.log("setRootTemplate called")
             interfaceController.setRootTemplate(
                 listTemplate,
@@ -193,5 +195,98 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         } else {
             DispatchQueue.main.async(execute: install)
         }
+    }
+
+    /// State updates never call setRootTemplate again; they only replace
+    /// the sections of the existing root template, at most every 0.25s.
+    private func updateSectionsThrottled(
+        stateTitle: String,
+        tapTitle: String,
+        status: String
+    ) {
+        let key = stateTitle + "|" + tapTitle + "|" + status
+        guard key != lastSectionKey else { return }
+
+        let elapsed = Date().timeIntervalSince(lastSectionUpdate)
+        if elapsed < 0.25 {
+            pendingSectionUpdate?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.updateSectionsThrottled(
+                    stateTitle: stateTitle,
+                    tapTitle: tapTitle,
+                    status: status
+                )
+            }
+            pendingSectionUpdate = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + (0.25 - elapsed),
+                execute: work
+            )
+            return
+        }
+
+        lastSectionKey = key
+        lastSectionUpdate = Date()
+
+        let update = { [weak self] in
+            guard let self, let rootListTemplate = self.rootListTemplate else {
+                return
+            }
+            let section = self.makeSection(
+                stateTitle: stateTitle,
+                tapTitle: tapTitle,
+                status: status
+            )
+            rootListTemplate.updateSections([section])
+        }
+
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.async(execute: update)
+        }
+    }
+
+    private func makeSection(
+        stateTitle: String,
+        tapTitle: String,
+        status: String
+    ) -> CPListSection {
+        let statusItem = CPListItem(
+            text: ascii(stateTitle),
+            detailText: ascii(status)
+        )
+        statusItem.handler = { [weak self] _, completion in
+            _ = self
+            Task { @MainActor in
+                AssistantEngine.shared.toggle()
+            }
+            completion()
+        }
+
+        let tapItem = CPListItem(
+            text: ascii(tapTitle),
+            detailText: tapTitle == "Tap to Speak"
+                ? "Start hands-free listening"
+                : "Tap to interrupt this turn"
+        )
+        tapItem.handler = { [weak self] _, completion in
+            _ = self
+            Task { @MainActor in
+                AssistantEngine.shared.toggle()
+            }
+            completion()
+        }
+
+        return CPListSection(items: [statusItem, tapItem])
+    }
+
+    /// Plain ASCII only for CarPlay row text.
+    private func ascii(_ text: String) -> String {
+        let replaced = text
+            .replacingOccurrences(of: "…", with: "...")
+            .replacingOccurrences(of: "—", with: "-")
+            .replacingOccurrences(of: "–", with: "-")
+        return String(replaced.unicodeScalars.filter { $0.isASCII })
     }
 }

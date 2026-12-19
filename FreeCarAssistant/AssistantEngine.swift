@@ -544,28 +544,48 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     // MARK: - Text to speech
 
     private func speak(_ text: String) {
+        // Stop the recorder/tap completely before reconfiguring the
+        // session for playback, so recording never holds the route.
+        stopMetering()
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playback,
                 mode: .spokenAudio,
-                options: [.duckOthers, .allowBluetoothA2DP, .defaultToSpeaker]
+                options: [.duckOthers]
             )
             try session.setActive(true)
         } catch {
-            // Speaking can still be attempted with the current session.
+            DiagnosticsLog.log(
+                "tts audio session error=\(error.localizedDescription)"
+            )
         }
 
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
-        // Auto-detect Arabic or English reply voice from the reply text.
+
+        // Select the reply voice safely by language prefix, with a
+        // fallback so speaking never fails silently when an enhanced
+        // voice is not downloaded.
         let containsArabic = text.unicodeScalars.contains {
             (0x0600...0x06FF).contains(Int($0.value))
         }
-        utterance.voice = AVSpeechSynthesisVoice(
-            language: containsArabic ? "ar-SA" : "en-US"
-        )
+        let languagePrefix = containsArabic ? "ar" : "en"
+        let preferredLanguage = containsArabic ? "ar-SA" : "en-US"
+        utterance.voice = AVSpeechSynthesisVoice(language: preferredLanguage)
+            ?? AVSpeechSynthesisVoice.speechVoices().first {
+                $0.language.hasPrefix(languagePrefix)
+            }
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.volume = 1.0
+
+        DiagnosticsLog.log(
+            "tts start chars=\(text.count) voice=\(utterance.voice?.identifier ?? "system-default")"
+        )
         synthesizer.speak(utterance)
     }
 
@@ -573,6 +593,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance
     ) {
+        DiagnosticsLog.log("tts didFinish")
         Task { @MainActor in
             let engine = AssistantEngine.shared
             if engine.followUpPending {
@@ -591,6 +612,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance
     ) {
+        DiagnosticsLog.log("tts didCancel")
         Task { @MainActor in
             let engine = AssistantEngine.shared
             engine.followUpPending = false
