@@ -78,9 +78,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // Diagnostic snapshot shortly after connect.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, let controller = self.interfaceController else { return }
-            let rootClass = controller.rootTemplate.map {
-                String(describing: type(of: $0))
-            } ?? "none"
+            let rootClass = String(describing: type(of: controller.rootTemplate))
             DiagnosticsLog.log(
                 "templates.count=\(controller.templates.count) rootTemplate=\(rootClass)"
             )
