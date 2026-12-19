@@ -25,6 +25,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         )
     }
 
+    func sceneDidActivate(_ scene: UIScene) {
+        let nowPlaying = CPNowPlayingTemplate.shared
+        DiagnosticsLog.log(
+            "sceneDidActivate role=\(scene.session.role.rawValue) nowPlayingTemplate=\(type(of: nowPlaying))"
+        )
+    }
+
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
         didConnect interfaceController: CPInterfaceController
