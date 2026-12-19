@@ -5,8 +5,14 @@ enum Keychain {
     private static let service = "com.local.freecarassistant"
 
     static func save(key: String, value: String) {
+        // Hardening: never overwrite a stored key with an empty value.
+        // An empty in-memory value can mean the item could not be read
+        // (for example an old-accessibility item while the phone was
+        // locked), not that the user wants the key deleted. Deletion only
+        // happens through the explicit clear action in Settings.
+        guard !value.isEmpty else { return }
         delete(key: key)
-        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        guard let data = value.data(using: .utf8) else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -119,5 +125,25 @@ final class SettingsStore: ObservableObject {
         Keychain.save(key: "groqAPIKey", value: groqAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.save(key: "geminiAPIKey", value: geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.save(key: "customAPIKey", value: customAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Re-reads any empty in-memory keys from Keychain. Safe to call at
+    /// turn start: it never writes, so it cannot delete stored keys.
+    func reloadEmptyKeysFromKeychain() {
+        if sttAPIKey.isEmpty { sttAPIKey = Keychain.read(key: "sttAPIKey") }
+        if groqAPIKey.isEmpty { groqAPIKey = Keychain.read(key: "groqAPIKey") }
+        if geminiAPIKey.isEmpty { geminiAPIKey = Keychain.read(key: "geminiAPIKey") }
+        if customAPIKey.isEmpty { customAPIKey = Keychain.read(key: "customAPIKey") }
+    }
+
+    /// Explicit user action from Settings: deletes all saved API keys.
+    func clearSavedKeys() {
+        for key in ["sttAPIKey", "groqAPIKey", "geminiAPIKey", "customAPIKey"] {
+            Keychain.delete(key: key)
+        }
+        sttAPIKey = ""
+        groqAPIKey = ""
+        geminiAPIKey = ""
+        customAPIKey = ""
     }
 }

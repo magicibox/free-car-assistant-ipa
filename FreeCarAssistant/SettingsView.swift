@@ -86,6 +86,10 @@ struct SettingsView: View {
                         settings.save()
                         savedMessage = "Saved — API keys are stored in Keychain"
                     }
+                    Button("Clear saved API keys", role: .destructive) {
+                        settings.clearSavedKeys()
+                        savedMessage = "Saved API keys cleared from Keychain"
+                    }
                     if !savedMessage.isEmpty {
                         Text(savedMessage)
                             .foregroundStyle(.secondary)

@@ -63,7 +63,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     /// Single tap action: start a turn when idle, send early while
     /// listening, or interrupt while thinking/speaking.
     func toggle() {
-        SettingsStore.shared.save()
+        SettingsStore.shared.reloadEmptyKeysFromKeychain()
         switch phase {
         case .idle:
             startHandsFreeTurn(isFollowUp: false)
@@ -77,7 +77,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     /// Auto-start used when the CarPlay scene connects, and for the one
     /// automatic follow-up turn after a spoken reply.
     func startHandsFreeTurn(isFollowUp: Bool) {
-        SettingsStore.shared.save()
+        SettingsStore.shared.reloadEmptyKeysFromKeychain()
         guard phase == .idle, !isRecording, !isBusy else { return }
         isFollowUpTurn = isFollowUp
         followUpPending = !isFollowUp
