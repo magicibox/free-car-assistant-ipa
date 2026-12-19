@@ -40,6 +40,26 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         }
     }
 
+    /// Stops any recording or speech and releases the audio session.
+    /// Called when CarPlay disconnects so the car audio returns to idle.
+    func stopAll() {
+        recorder?.stop()
+        recorder = nil
+        recordingURL = nil
+        isRecording = false
+        isBusy = false
+        synthesizer.stopSpeaking(at: .immediate)
+        status = "Ready — tap to talk"
+        deactivateAudioSession()
+    }
+
+    private func deactivateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+    }
+
     // MARK: - Recording
 
     private func startRecording() {
@@ -48,6 +68,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
                 guard let self else { return }
                 guard granted else {
                     self.status = "Microphone permission is not granted"
+                    self.deactivateAudioSession()
                     return
                 }
                 self.beginRecording()
@@ -84,6 +105,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             status = "Recording — tap again to send"
         } catch {
             status = "Recording error: \(error.localizedDescription)"
+            deactivateAudioSession()
         }
     }
 
@@ -122,6 +144,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             speak(reply)
         } catch {
             status = "Error: \(error.localizedDescription)"
+            deactivateAudioSession()
         }
     }
 
@@ -345,6 +368,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     ) {
         Task { @MainActor in
             AssistantEngine.shared.status = "Ready — tap to talk"
+            AssistantEngine.shared.deactivateAudioSession()
         }
     }
 
@@ -354,6 +378,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     ) {
         Task { @MainActor in
             AssistantEngine.shared.status = "Ready — tap to talk"
+            AssistantEngine.shared.deactivateAudioSession()
         }
     }
 }

@@ -24,6 +24,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = nil
         Task { @MainActor in
             AssistantEngine.shared.onStatusChange = nil
+            AssistantEngine.shared.stopAll()
         }
     }
 
