@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Speech
 
 struct AssistantError: LocalizedError {
     let message: String
@@ -14,10 +15,10 @@ enum AssistantPhase: String {
 }
 
 @MainActor
-final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     static let shared = AssistantEngine()
 
-    @Published var status: String = "Ready — tap to talk" {
+    @Published var status: String = "جاهز — اضغط للتحدث" {
         didSet { onStatusChange?() }
     }
     @Published var phase: AssistantPhase = .idle {
@@ -34,7 +35,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
-    private let synthesizer = AVSpeechSynthesizer()
+    private var replyPlayer: AVAudioPlayer?
     private var chimePlayer: AVAudioPlayer?
     private var meteringTimer: Timer?
     private var processTask: Task<Void, Never>?
@@ -55,7 +56,6 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
 
     private override init() {
         super.init()
-        synthesizer.delegate = self
     }
 
     // MARK: - Turn control
@@ -83,7 +83,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         isFollowUpTurn = isFollowUp
         followUpPending = !isFollowUp
         phase = .listening
-        status = isFollowUp ? "Listening for a follow-up…" : "Listening…"
+        status = isFollowUp ? "أستمع لمتابعة…" : "أستمع…"
         playStartChimeThenRecord()
     }
 
@@ -98,9 +98,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         recordingURL = nil
         isRecording = false
         isBusy = false
-        synthesizer.stopSpeaking(at: .immediate)
+        replyPlayer?.stop()
+        replyPlayer = nil
         phase = .idle
-        status = "Ready — tap to talk"
+        status = "جاهز — اضغط للتحدث"
         deactivateAudioSession()
     }
 
@@ -117,7 +118,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         )
     }
 
-    private func becomeIdle(status: String = "Ready — tap to talk") {
+    private func becomeIdle(status: String = "جاهز — اضغط للتحدث") {
         phase = .idle
         isBusy = false
         self.status = status
@@ -133,7 +134,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
                 guard granted else {
                     DiagnosticsLog.log("audio session error=microphone permission not granted")
                     self.followUpPending = false
-                    self.becomeIdle(status: "Microphone permission is not granted")
+                    self.becomeIdle(status: "لم يتم منح إذن الميكروفون")
                     return
                 }
                 self.configureRecordingSessionAndChime()
@@ -167,7 +168,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         } catch {
             DiagnosticsLog.log("audio session error=\(error.localizedDescription)")
             followUpPending = false
-            becomeIdle(status: "Recording error: \(error.localizedDescription)")
+            becomeIdle(status: "خطأ في التسجيل: \(error.localizedDescription)")
         }
     }
 
@@ -226,13 +227,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.isMeteringEnabled = true
             guard recorder.record() else {
-                throw AssistantError(message: "Could not start recording")
+                throw AssistantError(message: "تعذر بدء التسجيل")
             }
             self.recorder = recorder
             self.recordingURL = url
             isRecording = true
             phase = .listening
-            status = isFollowUpTurn ? "Listening for a follow-up…" : "Listening…"
+            status = isFollowUpTurn ? "أستمع لمتابعة…" : "أستمع…"
             DiagnosticsLog.log("recording started")
             recordingStartedAt = Date()
             lastSpeechAt = nil
@@ -241,7 +242,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         } catch {
             DiagnosticsLog.log("recording error=\(error.localizedDescription)")
             followUpPending = false
-            becomeIdle(status: "Recording error: \(error.localizedDescription)")
+            becomeIdle(status: "خطأ في التسجيل: \(error.localizedDescription)")
         }
     }
 
@@ -310,7 +311,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         isRecording = false
         guard let url = recordingURL else {
             followUpPending = false
-            becomeIdle(status: "No recording available")
+            becomeIdle(status: "لا يوجد تسجيل")
             return
         }
         recordingURL = nil
@@ -331,10 +332,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
     private func process(audioURL: URL) async {
         do {
             phase = .thinking
-            status = "Transcribing speech…"
+            status = "جارٍ تحويل الكلام إلى نص…"
             let transcript: String
             do {
-                transcript = try await transcribe(audioURL: audioURL)
+                transcript = try await transcribeOnDevice(audioURL: audioURL)
                 DiagnosticsLog.log("stt ok chars=\(transcript.count)")
             } catch {
                 DiagnosticsLog.log("stt error=\(error.localizedDescription)")
@@ -343,304 +344,233 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
             try Task.checkCancellation()
             lastTranscript = transcript
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AssistantError(message: "I did not hear anything clearly")
+                throw AssistantError(message: "لم أسمع شيئًا واضحًا، حاول مرة أخرى")
             }
 
-            status = "Thinking of a reply…"
-            let reply: String
+            // Pending state while the backend prepares the audio reply.
+            status = "جارٍ انتظار الرد من الخادم…"
+            playPendingChime()
+            let audioData: Data
             do {
-                reply = try await chatReply(to: transcript)
-                DiagnosticsLog.log("llm ok chars=\(reply.count)")
+                audioData = try await askBackend(query: transcript)
+                DiagnosticsLog.log("backend ok bytes=\(audioData.count)")
             } catch {
-                DiagnosticsLog.log("llm error=\(error.localizedDescription)")
+                DiagnosticsLog.log("backend error=\(error.localizedDescription)")
                 throw error
             }
             try Task.checkCancellation()
-            lastReply = reply
 
             phase = .speaking
-            status = "Speaking now…"
-            speak(reply)
+            status = "جارٍ تشغيل الرد…"
+            try playReplyAudio(audioData)
         } catch is CancellationError {
             // Interrupted by the driver; interrupt() already reset state.
         } catch {
             followUpPending = false
             isFollowUpTurn = false
-            becomeIdle(status: "Error: \(error.localizedDescription)")
+            becomeIdle(status: error.localizedDescription)
         }
     }
 
-    private func normalizedBase(_ raw: String) -> String {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while value.hasSuffix("/") { value.removeLast() }
-        return value
+    private func playPendingChime() {
+        if let player = try? AVAudioPlayer(data: Self.chimeWAVData()) {
+            chimePlayer = player
+            player.volume = 0.4
+            player.prepareToPlay()
+            player.play()
+        }
     }
 
-    private func checkedData(from request: URLRequest) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw AssistantError(message: "Network request failed (\(http.statusCode)): \(String(body.prefix(300)))")
+    // MARK: - On-device speech to text (no provider API key)
+
+    private func transcribeOnDevice(audioURL: URL) async throws -> String {
+        let authStatus = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard authStatus == .authorized else {
+            throw AssistantError(
+                message: "لم يتم منح إذن التعرف على الكلام. فعّله من إعدادات الآيفون ثم حاول مرة أخرى"
+            )
+        }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ar-SA")),
+              recognizer.isAvailable else {
+            throw AssistantError(message: "التعرف على الكلام بالعربية غير متاح حاليًا على هذا الجهاز")
+        }
+        let request = SFSpeechURLRecognitionRequest(url: audioURL)
+        request.shouldReportPartialResults = false
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            recognizer.recognitionTask(with: request) { result, error in
+                if let result, result.isFinal {
+                    if !resumed {
+                        resumed = true
+                        continuation.resume(
+                            returning: result.bestTranscription.formattedString
+                        )
+                    }
+                } else if let error {
+                    if !resumed {
+                        resumed = true
+                        continuation.resume(throwing: AssistantError(
+                            message: "تعذر تحويل الكلام إلى نص: \(error.localizedDescription)"
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Personal assistant backend
+
+    private func askBackend(query: String) async throws -> Data {
+        let settings = SettingsStore.shared
+        let token = settings.carToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            throw AssistantError(
+                message: "لم يتم إدخال رمز السيارة بعد. الصقه في إعدادات التطبيق على الآيفون أولًا"
+            )
+        }
+        let rawURL = settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: rawURL), url.scheme == "https" else {
+            throw AssistantError(message: "رابط الخادم في الإعدادات غير صحيح")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(token, forHTTPHeaderField: "X-Car-Token")
+        request.timeoutInterval = 45
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "query": query,
+            "voice": settings.selectedVoice.rawValue
+        ])
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError {
+            throw AssistantError(message: Self.arabicNetworkError(error))
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw AssistantError(message: "رد غير متوقع من الخادم")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            switch http.statusCode {
+            case 401, 403:
+                throw AssistantError(
+                    message: "رفض الخادم الطلب (\(http.statusCode)): رمز السيارة غير صحيح أو منتهٍ. تحقق من الرمز في الإعدادات"
+                )
+            case 404:
+                throw AssistantError(
+                    message: "لم يتم العثور على خدمة المساعد على الخادم (404). تحقق من رابط الخادم في الإعدادات"
+                )
+            case 500..<600:
+                throw AssistantError(
+                    message: "خطأ داخل خادم المساعد (\(http.statusCode)). حاول مرة أخرى بعد قليل"
+                )
+            default:
+                throw AssistantError(
+                    message: "فشل الطلب إلى الخادم (\(http.statusCode)). حاول مرة أخرى"
+                )
+            }
+        }
+        guard !data.isEmpty else {
+            throw AssistantError(message: "وصل رد فارغ من الخادم، حاول مرة أخرى")
+        }
+
+        let voiceUsed = http.value(forHTTPHeaderField: "X-Voice-Used") ?? "-"
+        let intent = http.value(forHTTPHeaderField: "X-Intent") ?? "-"
+        DiagnosticsLog.log("backend voice=\(voiceUsed) intent=\(intent)")
+        if let preview = http.value(forHTTPHeaderField: "X-Reply-Preview"),
+           let decoded = preview.removingPercentEncoding,
+           !decoded.isEmpty {
+            lastReply = decoded
         }
         return data
     }
 
-    // MARK: - Speech to text
-
-    private struct TranscriptionResponse: Decodable {
-        let text: String
-    }
-
-    private func transcribe(audioURL: URL) async throws -> String {
-        let settings = SettingsStore.shared
-        let key = settings.sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            throw AssistantError(message: "Enter your STT API key in Settings on iPhone first")
-        }
-        let base = normalizedBase(settings.sttBaseURL)
-        guard let url = URL(string: "\(base)/audio/transcriptions") else {
-            throw AssistantError(message: "The STT base URL is not valid")
-        }
-
-        let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 120
-
-        var body = Data()
-        func appendField(name: String, value: String) {
-            body.append(Data("--\(boundary)\r\n".utf8))
-            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
-            body.append(Data("\(value)\r\n".utf8))
-        }
-        appendField(name: "model", value: settings.sttModel)
-        // No language field: Whisper auto-detects Arabic or English speech.
-
-        let audioData = try Data(contentsOf: audioURL)
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"audio.m4a\"\r\n".utf8))
-        body.append(Data("Content-Type: audio/m4a\r\n\r\n".utf8))
-        body.append(audioData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        request.httpBody = body
-
-        let data = try await checkedData(from: request)
-        return try JSONDecoder().decode(TranscriptionResponse.self, from: data).text
-    }
-
-    // MARK: - Chat reply
-
-    private let systemPrompt = """
-    You are a voice assistant in a car. Reply in the same language the driver used, \
-    Arabic or English, very briefly, in one or two sentences, with no lists, symbols, \
-    or headings, because the reply will be read aloud to the driver.
-    """
-
-    private func chatReply(to transcript: String) async throws -> String {
-        let settings = SettingsStore.shared
-        switch settings.provider {
-        case .groq:
-            return try await openAICompatibleReply(
-                baseURL: settings.groqBaseURL,
-                model: settings.groqModel,
-                apiKey: settings.groqAPIKey,
-                transcript: transcript
-            )
-        case .gemini:
-            return try await geminiReply(
-                model: settings.geminiModel,
-                apiKey: settings.geminiAPIKey,
-                transcript: transcript
-            )
-        case .custom:
-            let key = settings.reuseSTTKeyForCustom ? settings.sttAPIKey : settings.customAPIKey
-            return try await openAICompatibleReply(
-                baseURL: settings.customBaseURL,
-                model: settings.customModel,
-                apiKey: key,
-                transcript: transcript
-            )
+    private static func arabicNetworkError(_ error: URLError) -> String {
+        switch error.code {
+        case .timedOut:
+            return "انتهت مهلة الانتظار (45 ثانية) دون رد من الخادم. تأكد أن Tailscale متصل وأن الخادم يعمل"
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return "تعذر الوصول إلى خادم المساعد. يبدو أن Tailscale غير متصل أو أن الخادم متوقف"
+        case .notConnectedToInternet, .networkConnectionLost:
+            return "لا يوجد اتصال بالإنترنت حاليًا. تحقق من الاتصال ومن Tailscale ثم حاول مرة أخرى"
+        case .secureConnectionFailed, .serverCertificateUntrusted,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid:
+            return "فشل الاتصال الآمن بالخادم (مشكلة في الشهادة). تحقق من إعداد Tailscale على الخادم"
+        case .cancelled:
+            return "تم إلغاء الطلب"
+        default:
+            return "فشل الاتصال بالخادم: \(error.localizedDescription)"
         }
     }
 
-    private struct ChatResponse: Decodable {
-        struct Choice: Decodable {
-            struct Message: Decodable { let content: String? }
-            let message: Message
-        }
-        let choices: [Choice]
-    }
+    // MARK: - Reply audio playback (audio/mpeg from backend)
 
-    private func openAICompatibleReply(
-        baseURL rawBase: String,
-        model: String,
-        apiKey rawKey: String,
-        transcript: String
-    ) async throws -> String {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            throw AssistantError(message: "Enter your chat provider API key in Settings on iPhone first")
-        }
-        let base = normalizedBase(rawBase)
-        guard !base.isEmpty, let url = URL(string: "\(base)/chat/completions") else {
-            throw AssistantError(message: "The chat provider base URL is not valid")
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 120
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": model,
-            "temperature": 0.3,
-            "max_tokens": 350,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": transcript]
-            ]
-        ])
-
-        let data = try await checkedData(from: request)
-        let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
-        guard let content = decoded.choices.first?.message.content, !content.isEmpty else {
-            throw AssistantError(message: "The chat provider returned an empty reply")
-        }
-        return cleaned(content)
-    }
-
-    private struct GeminiResponse: Decodable {
-        struct Candidate: Decodable {
-            struct Content: Decodable {
-                struct Part: Decodable { let text: String? }
-                let parts: [Part]?
-            }
-            let content: Content?
-        }
-        let candidates: [Candidate]?
-    }
-
-    private func geminiReply(model: String, apiKey rawKey: String, transcript: String) async throws -> String {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            throw AssistantError(message: "Enter your Gemini API key in Settings on iPhone first")
-        }
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(
-            string: "https://generativelanguage.googleapis.com/v1beta/models/\(trimmedModel):generateContent"
-        ) else {
-            throw AssistantError(message: "The Gemini model name is not valid")
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 120
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "systemInstruction": ["parts": [["text": systemPrompt]]],
-            "contents": [["role": "user", "parts": [["text": transcript]]]],
-            "generationConfig": ["temperature": 0.3, "maxOutputTokens": 350]
-        ])
-
-        let data = try await checkedData(from: request)
-        let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
-        let text = decoded.candidates?.first?.content?.parts?
-            .compactMap { $0.text }
-            .joined(separator: " ") ?? ""
-        guard !text.isEmpty else {
-            throw AssistantError(message: "Gemini returned an empty reply")
-        }
-        return cleaned(text)
-    }
-
-    private func cleaned(_ raw: String) -> String {
-        var text = raw
-        if let end = text.range(of: "</think>") {
-            text = String(text[end.upperBound...])
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    // MARK: - Text to speech
-
-    private func speak(_ text: String) {
-        // Stop the recorder/tap completely before reconfiguring the
-        // session for playback, so recording never holds the route.
+    private func playReplyAudio(_ data: Data) throws {
+        // Stop the recorder completely before reconfiguring the session
+        // for playback, so recording never holds the route.
         stopMetering()
         recorder?.stop()
         recorder = nil
         isRecording = false
+        chimePlayer?.stop()
+        chimePlayer = nil
 
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playback,
                 mode: .spokenAudio,
-                options: [.duckOthers]
+                options: [.duckOthers, .allowBluetoothA2DP]
             )
             try session.setActive(true)
         } catch {
             let nsError = error as NSError
-            DiagnosticsLog.log(
-                "tts error=\(error.localizedDescription)"
-            )
+            DiagnosticsLog.log("playback session error=\(error.localizedDescription)")
             // 560557684 = AVAudioSessionErrorCodeCannotInterruptOthers:
-            // a non-mixable session cannot activate while backgrounded.
-            // Retry once with a mixable session so TTS still speaks.
+            // retry once with a mixable session so playback still works.
             if nsError.code == 560557684 {
-                do {
-                    let session = AVAudioSession.sharedInstance()
-                    try session.setCategory(
-                        .playback,
-                        mode: .spokenAudio,
-                        options: [.mixWithOthers, .duckOthers]
-                    )
-                    try session.setActive(true)
-                    DiagnosticsLog.log("tts retry 560557684 mixWithOthers active")
-                } catch {
-                    DiagnosticsLog.log(
-                        "tts retry error=\(error.localizedDescription)"
-                    )
-                }
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(
+                    .playback,
+                    mode: .spokenAudio,
+                    options: [.mixWithOthers, .duckOthers, .allowBluetoothA2DP]
+                )
+                try? session.setActive(true)
+                DiagnosticsLog.log("playback retry 560557684 mixWithOthers active")
             }
         }
 
-        synthesizer.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: text)
-
-        // Select the reply voice safely by language prefix, with a
-        // fallback so speaking never fails silently when an enhanced
-        // voice is not downloaded.
-        let containsArabic = text.unicodeScalars.contains {
-            (0x0600...0x06FF).contains(Int($0.value))
+        replyPlayer?.stop()
+        let player = try AVAudioPlayer(data: data)
+        player.delegate = self
+        player.volume = 1.0
+        player.prepareToPlay()
+        replyPlayer = player
+        DiagnosticsLog.log("playback start bytes=\(data.count)")
+        guard player.play() else {
+            throw AssistantError(message: "تعذر تشغيل الصوت الوارد من الخادم")
         }
-        let languagePrefix = containsArabic ? "ar" : "en"
-        let preferredLanguage = containsArabic ? "ar-SA" : "en-US"
-        utterance.voice = AVSpeechSynthesisVoice(language: preferredLanguage)
-            ?? AVSpeechSynthesisVoice.speechVoices().first {
-                $0.language.hasPrefix(languagePrefix)
-            }
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.volume = 1.0
-
-        DiagnosticsLog.log(
-            "tts start chars=\(text.count) voice=\(utterance.voice?.identifier ?? "system-default")"
-        )
-        synthesizer.speak(utterance)
     }
 
-    nonisolated func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechUtterance
+    nonisolated func audioPlayerDidFinishPlaying(
+        _ player: AVAudioPlayer,
+        successfully flag: Bool
     ) {
-        DiagnosticsLog.log("tts didFinish")
+        DiagnosticsLog.log("playback didFinish success=\(flag)")
         Task { @MainActor in
             let engine = AssistantEngine.shared
+            engine.replyPlayer = nil
             if engine.followUpPending {
-                // Automatically listen for one follow-up turn.
                 engine.phase = .idle
                 engine.isBusy = false
                 engine.startHandsFreeTurn(isFollowUp: true)
@@ -651,18 +581,19 @@ final class AssistantEngine: NSObject, ObservableObject, AVSpeechSynthesizerDele
         }
     }
 
-    nonisolated func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didCancel utterance: AVSpeechUtterance
+    nonisolated func audioPlayerDecodeErrorDidOccur(
+        _ player: AVAudioPlayer,
+        error: Error?
     ) {
-        DiagnosticsLog.log("tts didCancel")
+        DiagnosticsLog.log(
+            "playback decode error=\(error?.localizedDescription ?? "unknown")"
+        )
         Task { @MainActor in
             let engine = AssistantEngine.shared
+            engine.replyPlayer = nil
             engine.followUpPending = false
             engine.isFollowUpTurn = false
-            if engine.phase == .speaking {
-                engine.becomeIdle()
-            }
+            engine.becomeIdle(status: "تعذر فك ترميز الصوت الوارد من الخادم")
         }
     }
 }

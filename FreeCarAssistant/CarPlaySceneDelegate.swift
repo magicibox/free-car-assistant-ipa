@@ -68,9 +68,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // Install the root template exactly once, synchronously on the
         // main thread, before any audio session work.
         installRootTemplateOnce(
-            stateTitle: "Ready",
-            tapTitle: "Speak",
-            status: "Ready"
+            stateTitle: "جاهز",
+            tapTitle: "تحدث",
+            status: "جاهز — اضغط للتحدث"
         )
 
         // Diagnostic snapshot shortly after connect.
@@ -136,17 +136,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let tapTitle: String
             switch phase {
             case .idle:
-                stateTitle = "Ready"
-                tapTitle = "Speak"
+                stateTitle = "جاهز"
+                tapTitle = "تحدث"
             case .listening:
-                stateTitle = "Listening..."
-                tapTitle = "Stop"
+                stateTitle = "أستمع…"
+                tapTitle = "إيقاف"
             case .thinking:
-                stateTitle = "Thinking..."
-                tapTitle = "Stop"
+                stateTitle = "جارٍ انتظار الرد…"
+                tapTitle = "إيقاف"
             case .speaking:
-                stateTitle = "Speaking..."
-                tapTitle = "Stop"
+                stateTitle = "جارٍ تشغيل الرد…"
+                tapTitle = "إيقاف"
             }
 
             self.updateSectionsThrottled(
@@ -263,8 +263,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         status: String
     ) -> CPListSection {
         let item = CPListItem(
-            text: ascii(tapTitle),
-            detailText: ascii(status)
+            text: tapTitle,
+            detailText: status
         )
         item.handler = { [weak self] _, completion in
             _ = self
@@ -276,12 +276,4 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return CPListSection(items: [item])
     }
 
-    /// Plain ASCII only for CarPlay row text.
-    private func ascii(_ text: String) -> String {
-        let replaced = text
-            .replacingOccurrences(of: "…", with: "...")
-            .replacingOccurrences(of: "—", with: "-")
-            .replacingOccurrences(of: "–", with: "-")
-        return String(replaced.unicodeScalars.filter { $0.isASCII })
-    }
 }

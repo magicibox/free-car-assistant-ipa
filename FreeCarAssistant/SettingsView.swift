@@ -1,6 +1,9 @@
 import SwiftUI
 import UIKit
 
+/// iPhone settings only. Arabic RTL layout; URL/token fields stay LTR
+/// internally so addresses and secrets are never mirrored, and icons
+/// keep their original orientation.
 struct SettingsView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var engine = AssistantEngine.shared
@@ -10,108 +13,75 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Talk now") {
+                Section("المحادثة") {
                     Text(engine.status)
-                    Button(engine.isRecording ? "Stop and send" : "Tap to talk") {
+                    Button {
                         engine.toggle()
+                    } label: {
+                        Label(
+                            engine.isRecording ? "إيقاف وإرسال" : "اضغط للتحدث",
+                            systemImage: engine.isRecording ? "stop.circle" : "mic.circle"
+                        )
                     }
                     .disabled(engine.isBusy && !engine.isRecording)
 
                     if !engine.lastTranscript.isEmpty {
-                        LabeledContent("Heard", value: engine.lastTranscript)
+                        LabeledContent("سمعت", value: engine.lastTranscript)
                     }
                     if !engine.lastReply.isEmpty {
-                        LabeledContent("Reply", value: engine.lastReply)
+                        LabeledContent("الرد", value: engine.lastReply)
                     }
                 }
 
-                Section("Speech to text (STT)") {
-                    TextField("Base URL", text: $settings.sttBaseURL)
+                Section("خادم المساعد الشخصي") {
+                    TextField("رابط الخادم", text: $settings.serverURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Model", text: $settings.sttModel)
+                        .multilineTextAlignment(.leading)
+                        .environment(\.layoutDirection, .leftToRight)
+                    SecureField("رمز السيارة (X-Car-Token)", text: $settings.carToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("STT API Key", text: $settings.sttAPIKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Section("Chat reply provider") {
-                    Picker("Provider", selection: $settings.provider) {
-                        ForEach(ChatProvider.allCases) { provider in
-                            Text(provider.label).tag(provider)
-                        }
-                    }
-
-                    switch settings.provider {
-                    case .groq:
-                        TextField("Base URL", text: $settings.groqBaseURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        TextField("Model", text: $settings.groqModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("Groq API Key", text: $settings.groqAPIKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-
-                    case .gemini:
-                        TextField("Model", text: $settings.geminiModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("Google AI Studio API Key", text: $settings.geminiAPIKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-
-                    case .custom:
-                        TextField("Base URL", text: $settings.customBaseURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        TextField("Model name", text: $settings.customModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Toggle("Reuse the STT API key", isOn: $settings.reuseSTTKeyForCustom)
-                        if !settings.reuseSTTKeyForCustom {
-                            SecureField("API Key", text: $settings.customAPIKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                        .multilineTextAlignment(.leading)
+                        .environment(\.layoutDirection, .leftToRight)
+                    Picker("الصوت", selection: $settings.selectedVoice) {
+                        ForEach(AssistantVoice.allCases) { voice in
+                            Text(voice.label).tag(voice)
                         }
                     }
                 }
 
                 Section {
-                    Button("Save settings") {
+                    Button("حفظ الإعدادات") {
                         settings.save()
-                        savedMessage = "Saved — API keys are stored in Keychain"
+                        savedMessage = "تم الحفظ — الرمز محفوظ في Keychain على هذا الجهاز فقط"
                     }
-                    Button("Clear Keys", role: .destructive) {
+                    Button("مسح الرمز المحفوظ", role: .destructive) {
                         settings.clearSavedKeys()
-                        savedMessage = "Saved API keys cleared from Keychain"
+                        savedMessage = "تم مسح الرمز المحفوظ"
                     }
                     if !savedMessage.isEmpty {
                         Text(savedMessage)
                             .foregroundStyle(.secondary)
                     }
-                    Text("No API keys are built into the app. Enter your own keys; they are stored in Keychain on this device only.")
+                    Text("لا يوجد أي رمز أو مفتاح مدمج في التطبيق. الصق رمز السيارة هنا بعد التثبيت، وتأكد أن Tailscale متصل قبل الاستخدام في السيارة.")
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Diagnostics") {
-                    Text(diagnosticsLog.isEmpty ? "No diagnostic log yet. Open CarAssist on CarPlay, then return here." : diagnosticsLog)
+                Section("التشخيص") {
+                    Text(diagnosticsLog.isEmpty ? "لا يوجد سجل تشخيص بعد. افتح CarAssist على CarPlay ثم عد هنا." : diagnosticsLog)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
-                    Button("Copy Log") {
+                        .environment(\.layoutDirection, .leftToRight)
+                    Button("نسخ السجل") {
                         UIPasteboard.general.string = diagnosticsLog
-                        savedMessage = "Diagnostic log copied"
+                        savedMessage = "تم نسخ سجل التشخيص"
                     }
-                    Button("Refresh Log") {
+                    Button("تحديث السجل") {
                         diagnosticsLog = DiagnosticsLog.read()
                     }
-                    Button("Clear Log", role: .destructive) {
+                    Button("مسح السجل", role: .destructive) {
                         DiagnosticsLog.clear()
                         diagnosticsLog = ""
                     }
@@ -122,5 +92,7 @@ struct SettingsView: View {
                 diagnosticsLog = DiagnosticsLog.read()
             }
         }
+        .environment(\.layoutDirection, .rightToLeft)
+        .environment(\.locale, Locale(identifier: "ar"))
     }
 }

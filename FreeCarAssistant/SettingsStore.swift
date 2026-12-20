@@ -3,7 +3,7 @@ import Security
 
 enum Keychain {
     private static let service = "com.local.freecarassistant"
-    private static let mirroredKeys: Set<String> = ["sttAPIKey", "groqAPIKey"]
+    private static let mirroredKeys: Set<String> = ["carToken"]
 
     /// Saves a non-empty key without ever deleting the existing item.
     ///
@@ -142,18 +142,18 @@ enum Keychain {
     }
 }
 
-enum ChatProvider: String, CaseIterable, Identifiable {
-    case groq
-    case gemini
-    case custom
+enum AssistantVoice: String, CaseIterable, Identifiable {
+    case fatima
+    case zariyah
+    case hamed
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .groq: return "Groq"
-        case .gemini: return "Gemini"
-        case .custom: return "Custom OpenAI-compatible"
+        case .fatima: return "Fatima (فاطمة)"
+        case .zariyah: return "Zariyah (زارية)"
+        case .hamed: return "Hamed (حامد)"
         }
     }
 }
@@ -162,80 +162,46 @@ enum ChatProvider: String, CaseIterable, Identifiable {
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
-    @Published var sttBaseURL: String
-    @Published var sttModel: String
-    @Published var sttAPIKey: String
+    static let defaultServerURL =
+        "https://racknerd-bf15b7e.tail8b8307.ts.net:8444/ask-car"
 
-    @Published var provider: ChatProvider
-
-    @Published var groqBaseURL: String
-    @Published var groqModel: String
-    @Published var groqAPIKey: String
-
-    @Published var geminiModel: String
-    @Published var geminiAPIKey: String
-
-    @Published var customBaseURL: String
-    @Published var customModel: String
-    @Published var customAPIKey: String
-    @Published var reuseSTTKeyForCustom: Bool
+    @Published var serverURL: String
+    @Published var carToken: String
+    @Published var selectedVoice: AssistantVoice
 
     private init() {
         let defaults = UserDefaults.standard
-        sttBaseURL = defaults.string(forKey: "sttBaseURL") ?? "https://api.groq.com/openai/v1"
-        sttModel = defaults.string(forKey: "sttModel") ?? "whisper-large-v3-turbo"
-        sttAPIKey = Keychain.read(key: "sttAPIKey")
-
-        provider = ChatProvider(rawValue: defaults.string(forKey: "chatProvider") ?? "") ?? .groq
-
-        groqBaseURL = defaults.string(forKey: "groqBaseURL") ?? "https://api.groq.com/openai/v1"
-        groqModel = defaults.string(forKey: "groqModel") ?? "qwen/qwen3.8-27b"
-        groqAPIKey = Keychain.read(key: "groqAPIKey")
-
-        geminiModel = defaults.string(forKey: "geminiModel") ?? "gemini-3.8-flash"
-        geminiAPIKey = Keychain.read(key: "geminiAPIKey")
-
-        customBaseURL = defaults.string(forKey: "customBaseURL") ?? ""
-        customModel = defaults.string(forKey: "customModel") ?? ""
-        customAPIKey = Keychain.read(key: "customAPIKey")
-        reuseSTTKeyForCustom = defaults.bool(forKey: "reuseSTTKeyForCustom")
+        serverURL = defaults.string(forKey: "serverURL") ?? Self.defaultServerURL
+        selectedVoice = AssistantVoice(
+            rawValue: defaults.string(forKey: "selectedVoice") ?? ""
+        ) ?? .fatima
+        // The token is a secret: it lives in Keychain (with the sandbox
+        // mirror fallback), never hardcoded and never in UserDefaults.
+        carToken = Keychain.read(key: "carToken")
     }
 
     func save() {
         let defaults = UserDefaults.standard
-        defaults.set(sttBaseURL, forKey: "sttBaseURL")
-        defaults.set(sttModel, forKey: "sttModel")
-        defaults.set(provider.rawValue, forKey: "chatProvider")
-        defaults.set(groqBaseURL, forKey: "groqBaseURL")
-        defaults.set(groqModel, forKey: "groqModel")
-        defaults.set(geminiModel, forKey: "geminiModel")
-        defaults.set(customBaseURL, forKey: "customBaseURL")
-        defaults.set(customModel, forKey: "customModel")
-        defaults.set(reuseSTTKeyForCustom, forKey: "reuseSTTKeyForCustom")
-
-        Keychain.save(key: "sttAPIKey", value: sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
-        Keychain.save(key: "groqAPIKey", value: groqAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
-        Keychain.save(key: "geminiAPIKey", value: geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
-        Keychain.save(key: "customAPIKey", value: customAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        defaults.set(
+            serverURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            forKey: "serverURL"
+        )
+        defaults.set(selectedVoice.rawValue, forKey: "selectedVoice")
+        Keychain.save(
+            key: "carToken",
+            value: carToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
-    /// Re-reads any empty in-memory keys from Keychain. Safe to call at
-    /// turn start: it never writes, so it cannot delete stored keys.
+    /// Re-reads an empty in-memory token from Keychain. Safe at turn
+    /// start: it never writes, so it cannot delete the stored token.
     func reloadEmptyKeysFromKeychain() {
-        if sttAPIKey.isEmpty { sttAPIKey = Keychain.read(key: "sttAPIKey") }
-        if groqAPIKey.isEmpty { groqAPIKey = Keychain.read(key: "groqAPIKey") }
-        if geminiAPIKey.isEmpty { geminiAPIKey = Keychain.read(key: "geminiAPIKey") }
-        if customAPIKey.isEmpty { customAPIKey = Keychain.read(key: "customAPIKey") }
+        if carToken.isEmpty { carToken = Keychain.read(key: "carToken") }
     }
 
-    /// Explicit user action from Settings: deletes all saved API keys.
+    /// Explicit user action from Settings: deletes the saved token.
     func clearSavedKeys() {
-        for key in ["sttAPIKey", "groqAPIKey", "geminiAPIKey", "customAPIKey"] {
-            Keychain.delete(key: key)
-        }
-        sttAPIKey = ""
-        groqAPIKey = ""
-        geminiAPIKey = ""
-        customAPIKey = ""
+        Keychain.delete(key: "carToken")
+        carToken = ""
     }
 }
