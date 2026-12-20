@@ -652,7 +652,8 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     /// Replays the last received reply audio from memory.
     func replayReply() {
-        guard phase == .idle, let audioData = lastReplyAudio else { return }
+        guard phase == .idle || phase == .speaking,
+              let audioData = lastReplyAudio else { return }
         followUpPending = false
         isFollowUpTurn = false
         phase = .speaking

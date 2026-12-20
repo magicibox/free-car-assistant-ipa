@@ -69,12 +69,10 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .multilineTextAlignment(.leading)
-                        .environment(\.layoutDirection, .leftToRight)
                     SecureField(pick("رمز السيارة (X-Car-Token)", "Car token (X-Car-Token)"), text: $settings.carToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .multilineTextAlignment(.leading)
-                        .environment(\.layoutDirection, .leftToRight)
                     Picker(L10n.voice, selection: $settings.selectedVoice) {
                         ForEach(AssistantVoice.allCases) { voice in
                             Text(voice.label).tag(voice)
@@ -112,7 +110,6 @@ struct SettingsView: View {
                          : diagnosticsLog)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
-                        .environment(\.layoutDirection, .leftToRight)
                     Button(pick("نسخ السجل", "Copy log")) {
                         UIPasteboard.general.string = diagnosticsLog
                         savedMessage = pick("تم نسخ سجل التشخيص", "Diagnostic log copied")
@@ -126,12 +123,12 @@ struct SettingsView: View {
                     }
                 }
             }
+            .id(settings.selectedLanguage)
             .navigationTitle("CarAssist")
             .onAppear {
                 diagnosticsLog = DiagnosticsLog.read()
             }
         }
-        .environment(\.layoutDirection, settings.selectedLanguage == "ar" ? .rightToLeft : .leftToRight)
         .environment(\.locale, Locale(identifier: isEnglish ? "en" : "ar"))
     }
 }

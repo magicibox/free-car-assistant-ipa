@@ -185,6 +185,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             listTemplate.tabTitle = "CarAssist"
             listTemplate.tabImage = UIImage(systemName: "mic.fill")
             listTemplate.trailingNavigationBarButtons = [makeLanguageBarButton()]
+            listTemplate.leadingNavigationBarButtons = [makeReplayBarButton()]
             self.rootListTemplate = listTemplate
 
             let tabBarTemplate = CPTabBarTemplate(templates: [listTemplate])
@@ -271,6 +272,20 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 self?.refresh()
             }
         }
+    }
+
+    /// Compact leading button replaying the cached reply audio offline.
+    /// Enabled whenever cached last-reply audio bytes exist in memory.
+    private func makeReplayBarButton() -> CPBarButton {
+        let button = CPBarButton(
+            image: UIImage(systemName: "arrow.clockwise") ?? UIImage()
+        ) { _ in
+            Task { @MainActor in
+                AssistantEngine.shared.replayReply()
+            }
+        }
+        button.isEnabled = AssistantEngine.shared.hasLastReplyAudio
+        return button
     }
 
     private func makeSection(
