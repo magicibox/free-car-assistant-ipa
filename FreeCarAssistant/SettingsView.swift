@@ -131,7 +131,7 @@ struct SettingsView: View {
                 diagnosticsLog = DiagnosticsLog.read()
             }
         }
-        .environment(\.layoutDirection, isEnglish ? .leftToRight : .rightToLeft)
+        .environment(\.layoutDirection, settings.selectedLanguage == "ar" ? .rightToLeft : .leftToRight)
         .environment(\.locale, Locale(identifier: isEnglish ? "en" : "ar"))
     }
 }

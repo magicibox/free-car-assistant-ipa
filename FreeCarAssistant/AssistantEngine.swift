@@ -53,7 +53,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastSpeechAt: Date?
     private var hasDetectedSpeech = false
 
-    private let silenceInterval: TimeInterval = 1.8
+    private let silenceInterval: TimeInterval = 2.6
     private let maxRecordingDuration: TimeInterval = 30
     private let noSpeechTimeout: TimeInterval = 8
     private let speechThresholdDB: Float = -35
@@ -422,7 +422,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 )
             )
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: SettingsStore.shared.speechLocaleIdentifier)),
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: SettingsStore.shared.selectedLanguage == "en" ? "en-US" : "ar-SA")),
               recognizer.isAvailable else {
             throw AssistantError(message: L10n.pick("التعرف على الكلام غير متاح حاليًا على هذا الجهاز", "Speech recognition is not available on this device right now"))
         }
@@ -485,7 +485,8 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         // Exact same JSON body is resent on every retry.
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "query": query,
-            "voice": settings.selectedVoice.rawValue
+            "voice": settings.selectedVoice.rawValue,
+            "language": settings.selectedLanguage
         ])
 
         var transientRetriesUsed = 0
@@ -678,9 +679,9 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
-                .playAndRecord,
-                mode: .voiceChat,
-                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                .playback,
+                mode: .spokenAudio,
+                options: [.duckOthers]
             )
             try session.setActive(true)
         } catch {
@@ -691,9 +692,9 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if nsError.code == 560557684 {
                 let session = AVAudioSession.sharedInstance()
                 try? session.setCategory(
-                    .playAndRecord,
-                    mode: .voiceChat,
-                    options: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                    .playback,
+                    mode: .spokenAudio,
+                    options: [.mixWithOthers, .duckOthers]
                 )
                 try? session.setActive(true)
                 DiagnosticsLog.log("playback retry 560557684 mixWithOthers active")
@@ -720,14 +721,12 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         Task { @MainActor in
             let engine = AssistantEngine.shared
             engine.replyPlayer = nil
-            if engine.followUpPending {
-                engine.phase = .idle
-                engine.isBusy = false
-                engine.startHandsFreeTurn(isFollowUp: true)
-            } else {
-                engine.isFollowUpTurn = false
-                engine.becomeIdle()
-            }
+            engine.followUpPending = false
+            engine.isFollowUpTurn = false
+            engine.isBusy = false
+            // No automatic follow-up listening: deactivate politely and
+            // return to idle so cabin silence is never recorded.
+            engine.becomeIdle()
         }
     }
 
