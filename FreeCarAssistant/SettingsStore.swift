@@ -168,6 +168,18 @@ final class SettingsStore: ObservableObject {
     @Published var serverURL: String
     @Published var carToken: String
     @Published var selectedVoice: AssistantVoice
+    @Published var selectedLanguage: String {
+        didSet {
+            UserDefaults.standard.set(selectedLanguage, forKey: "selectedLanguage")
+        }
+    }
+
+    var isEnglish: Bool { selectedLanguage == "en" }
+    var speechLocaleIdentifier: String { isEnglish ? "en-US" : "ar-SA" }
+
+    func toggleLanguage() {
+        selectedLanguage = isEnglish ? "ar" : "en"
+    }
 
     private init() {
         let defaults = UserDefaults.standard
@@ -175,6 +187,7 @@ final class SettingsStore: ObservableObject {
         selectedVoice = AssistantVoice(
             rawValue: defaults.string(forKey: "selectedVoice") ?? ""
         ) ?? .fatima
+        selectedLanguage = defaults.string(forKey: "selectedLanguage") == "en" ? "en" : "ar"
         // The token is a secret: it lives in Keychain (with the sandbox
         // mirror fallback), never hardcoded and never in UserDefaults.
         carToken = Keychain.read(key: "carToken")
@@ -187,6 +200,7 @@ final class SettingsStore: ObservableObject {
             forKey: "serverURL"
         )
         defaults.set(selectedVoice.rawValue, forKey: "selectedVoice")
+        defaults.set(selectedLanguage, forKey: "selectedLanguage")
         Keychain.save(
             key: "carToken",
             value: carToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -203,5 +217,49 @@ final class SettingsStore: ObservableObject {
     func clearSavedKeys() {
         Keychain.delete(key: "carToken")
         carToken = ""
+    }
+}
+
+/// Localized strings for the two supported UI languages.
+/// Arabic is the default; English mirrors every label.
+enum L10n {
+    static var isEnglish: Bool {
+        UserDefaults.standard.string(forKey: "selectedLanguage") == "en"
+    }
+
+    static func pick(_ arabic: String, _ english: String) -> String {
+        isEnglish ? english : arabic
+    }
+
+    static var idleButton: String { pick("اضغط للتحدث", "Tap to speak") }
+    static var speakButton: String { pick("تحدث", "Speak") }
+    static var playButton: String { pick("تشغيل", "Play") }
+    static var stopButton: String { pick("إيقاف", "Stop") }
+    static var ready: String { pick("جاهز", "Ready") }
+    static var readyStatus: String {
+        pick("جاهز — اضغط للتحدث", "Ready — tap to speak")
+    }
+    static var listening: String { pick("جارِ الاستماع...", "Listening...") }
+    static var listeningFollowUp: String {
+        pick("جارِ الاستماع لمتابعة...", "Listening for a follow-up...")
+    }
+    static var waitingReply: String {
+        pick("جارِ انتظار الرد من الخادم...", "Waiting for reply...")
+    }
+    static var playingReply: String {
+        pick("جارِ تشغيل الرد...", "Playing reply...")
+    }
+    static var transcribing: String {
+        pick("جارٍ تحويل الكلام إلى نص...", "Transcribing speech...")
+    }
+    static var heard: String { pick("سمعت", "Heard") }
+    static var reply: String { pick("الرد", "Reply") }
+    static var voice: String { pick("الصوت", "Voice") }
+    static var saveSettings: String { pick("حفظ الإعدادات", "Save settings") }
+    static var resendLastQuestion: String {
+        pick("إعادة آخر سؤال", "Resend last question")
+    }
+    static var replayReply: String {
+        pick("إعادة تشغيل الرد", "Replay reply")
     }
 }

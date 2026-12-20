@@ -68,9 +68,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // Install the root template exactly once, synchronously on the
         // main thread, before any audio session work.
         installRootTemplateOnce(
-            stateTitle: "جاهز",
-            tapTitle: "تحدث",
-            status: "جاهز — اضغط للتحدث"
+            stateTitle: L10n.ready,
+            tapTitle: L10n.idleButton,
+            status: L10n.readyStatus
         )
 
         // Diagnostic snapshot shortly after connect.
@@ -136,17 +136,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let tapTitle: String
             switch phase {
             case .idle:
-                stateTitle = "جاهز"
-                tapTitle = "تحدث"
+                stateTitle = L10n.ready
+                tapTitle = L10n.idleButton
             case .listening:
-                stateTitle = "أستمع…"
-                tapTitle = "إيقاف"
+                stateTitle = L10n.listening
+                tapTitle = L10n.stopButton
             case .thinking:
-                stateTitle = "جارٍ انتظار الرد…"
-                tapTitle = "إيقاف"
+                stateTitle = L10n.waitingReply
+                tapTitle = L10n.stopButton
             case .speaking:
-                stateTitle = "جارٍ تشغيل الرد…"
-                tapTitle = "إيقاف"
+                stateTitle = L10n.playingReply
+                tapTitle = L10n.stopButton
             }
 
             self.updateSectionsThrottled(
@@ -184,6 +184,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             )
             listTemplate.tabTitle = "CarAssist"
             listTemplate.tabImage = UIImage(systemName: "mic.fill")
+            listTemplate.trailingNavigationBarButtons = [makeLanguageBarButton()]
             self.rootListTemplate = listTemplate
 
             let tabBarTemplate = CPTabBarTemplate(templates: [listTemplate])
@@ -254,6 +255,21 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             update()
         } else {
             DispatchQueue.main.async(execute: update)
+        }
+    }
+
+    /// Compact top trailing button toggling Arabic/English immediately.
+    private func makeLanguageBarButton() -> CPBarButton {
+        let title = SettingsStore.shared.isEnglish ? "عربي" : "EN"
+        return CPBarButton(title: title) { [weak self] _ in
+            Task { @MainActor in
+                SettingsStore.shared.toggleLanguage()
+                DiagnosticsLog.log(
+                    "language toggled to \(SettingsStore.shared.selectedLanguage)"
+                )
+                self?.lastSectionKey = ""
+                self?.refresh()
+            }
         }
     }
 

@@ -18,7 +18,7 @@ enum AssistantPhase: String {
 final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     static let shared = AssistantEngine()
 
-    @Published var status: String = "جاهز — اضغط للتحدث" {
+    @Published var status: String = L10n.readyStatus {
         didSet { onStatusChange?() }
     }
     @Published var phase: AssistantPhase = .idle {
@@ -30,6 +30,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var isBusy = false
     @Published var lastTranscript = ""
     @Published var lastReply = ""
+    @Published var hasLastQuestion = false
+    @Published var hasLastReplyAudio = false
+    private var lastQuery = ""
+    private var lastReplyAudio: Data?
 
     var onStatusChange: (() -> Void)?
 
@@ -83,7 +87,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isFollowUpTurn = isFollowUp
         followUpPending = !isFollowUp
         phase = .listening
-        status = isFollowUp ? "أستمع لمتابعة…" : "أستمع…"
+        status = isFollowUp ? L10n.listeningFollowUp : L10n.listening
         playStartChimeThenRecord()
     }
 
@@ -101,7 +105,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         replyPlayer?.stop()
         replyPlayer = nil
         phase = .idle
-        status = "جاهز — اضغط للتحدث"
+        status = L10n.readyStatus
         deactivateAudioSession()
     }
 
@@ -118,10 +122,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         )
     }
 
-    private func becomeIdle(status: String = "جاهز — اضغط للتحدث") {
+    private func becomeIdle(status: String? = nil) {
         phase = .idle
         isBusy = false
-        self.status = status
+        self.status = status ?? L10n.readyStatus
         deactivateAudioSession()
     }
 
@@ -134,7 +138,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard granted else {
                     DiagnosticsLog.log("audio session error=microphone permission not granted")
                     self.followUpPending = false
-                    self.becomeIdle(status: "لم يتم منح إذن الميكروفون")
+                    self.becomeIdle(status: L10n.pick("لم يتم منح إذن الميكروفون", "Microphone permission is not granted"))
                     return
                 }
                 self.configureRecordingSessionAndChime()
@@ -143,12 +147,28 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func configureRecordingSessionAndChime() {
+        // Stop any reply playback and cleanly reset the session before
+        // recording, so a just-finished AVAudioPlayer cannot make the
+        // recorder fail to start (locked or unlocked, CarPlay connected).
+        replyPlayer?.stop()
+        replyPlayer = nil
+        chimePlayer?.stop()
+        chimePlayer = nil
+        deactivateAudioSession()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard self.phase == .listening, !self.isRecording else { return }
+            self.activateRecordingSessionAndChime()
+        }
+    }
+
+    private func activateRecordingSessionAndChime() {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
-                options: [.allowBluetooth, .defaultToSpeaker]
+                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
             DiagnosticsLog.log("audio session active")
@@ -168,7 +188,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         } catch {
             DiagnosticsLog.log("audio session error=\(error.localizedDescription)")
             followUpPending = false
-            becomeIdle(status: "خطأ في التسجيل: \(error.localizedDescription)")
+            becomeIdle(status: L10n.pick("خطأ في التسجيل: \(error.localizedDescription)", "Recording error: \(error.localizedDescription)"))
         }
     }
 
@@ -227,13 +247,13 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.isMeteringEnabled = true
             guard recorder.record() else {
-                throw AssistantError(message: "تعذر بدء التسجيل")
+                throw AssistantError(message: L10n.pick("تعذر بدء التسجيل", "Could not start recording"))
             }
             self.recorder = recorder
             self.recordingURL = url
             isRecording = true
             phase = .listening
-            status = isFollowUpTurn ? "أستمع لمتابعة…" : "أستمع…"
+            status = isFollowUpTurn ? L10n.listeningFollowUp : L10n.listening
             DiagnosticsLog.log("recording started")
             recordingStartedAt = Date()
             lastSpeechAt = nil
@@ -242,7 +262,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         } catch {
             DiagnosticsLog.log("recording error=\(error.localizedDescription)")
             followUpPending = false
-            becomeIdle(status: "خطأ في التسجيل: \(error.localizedDescription)")
+            becomeIdle(status: L10n.pick("خطأ في التسجيل: \(error.localizedDescription)", "Recording error: \(error.localizedDescription)"))
         }
     }
 
@@ -311,7 +331,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isRecording = false
         guard let url = recordingURL else {
             followUpPending = false
-            becomeIdle(status: "لا يوجد تسجيل")
+            becomeIdle(status: L10n.pick("لا يوجد تسجيل", "No recording available"))
             return
         }
         recordingURL = nil
@@ -332,7 +352,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func process(audioURL: URL) async {
         do {
             phase = .thinking
-            status = "جارٍ تحويل الكلام إلى نص…"
+            status = L10n.transcribing
             let transcript: String
             do {
                 transcript = try await transcribeOnDevice(audioURL: audioURL)
@@ -344,11 +364,14 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             try Task.checkCancellation()
             lastTranscript = transcript
             guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AssistantError(message: "لم أسمع شيئًا واضحًا، حاول مرة أخرى")
+                throw AssistantError(message: L10n.pick("لم أسمع شيئًا واضحًا، حاول مرة أخرى", "I did not hear anything clearly, please try again"))
             }
 
+            lastQuery = transcript
+            hasLastQuestion = true
+
             // Pending state while the backend prepares the audio reply.
-            status = "جارٍ انتظار الرد من الخادم…"
+            status = L10n.waitingReply
             playPendingChime()
             let audioData: Data
             do {
@@ -360,8 +383,10 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             try Task.checkCancellation()
 
+            lastReplyAudio = audioData
+            hasLastReplyAudio = true
             phase = .speaking
-            status = "جارٍ تشغيل الرد…"
+            status = L10n.playingReply
             try playReplyAudio(audioData)
         } catch is CancellationError {
             // Interrupted by the driver; interrupt() already reset state.
@@ -391,12 +416,15 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
         guard authStatus == .authorized else {
             throw AssistantError(
-                message: "لم يتم منح إذن التعرف على الكلام. فعّله من إعدادات الآيفون ثم حاول مرة أخرى"
+                message: L10n.pick(
+                    "لم يتم منح إذن التعرف على الكلام. فعّله من إعدادات الآيفون ثم حاول مرة أخرى",
+                    "Speech recognition permission is not granted. Enable it in iPhone Settings and try again"
+                )
             )
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ar-SA")),
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: SettingsStore.shared.speechLocaleIdentifier)),
               recognizer.isAvailable else {
-            throw AssistantError(message: "التعرف على الكلام بالعربية غير متاح حاليًا على هذا الجهاز")
+            throw AssistantError(message: L10n.pick("التعرف على الكلام غير متاح حاليًا على هذا الجهاز", "Speech recognition is not available on this device right now"))
         }
         let request = SFSpeechURLRecognitionRequest(url: audioURL)
         request.shouldReportPartialResults = false
@@ -417,7 +445,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     if !resumed {
                         resumed = true
                         continuation.resume(throwing: AssistantError(
-                            message: "تعذر تحويل الكلام إلى نص: \(error.localizedDescription)"
+                            message: L10n.pick("تعذر تحويل الكلام إلى نص: \(error.localizedDescription)", "Could not transcribe speech: \(error.localizedDescription)")
                         ))
                     }
                 }
@@ -432,84 +460,206 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let token = settings.carToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else {
             throw AssistantError(
-                message: "لم يتم إدخال رمز السيارة بعد. الصقه في إعدادات التطبيق على الآيفون أولًا"
+                message: L10n.pick(
+                    "لم يتم إدخال رمز السيارة بعد. الصقه في إعدادات التطبيق على الآيفون أولًا",
+                    "The car token has not been entered yet. Paste it in the app Settings on iPhone first"
+                )
             )
         }
         let rawURL = settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: rawURL), url.scheme == "https" else {
-            throw AssistantError(message: "رابط الخادم في الإعدادات غير صحيح")
+            throw AssistantError(message: L10n.pick(
+                "رابط الخادم في الإعدادات غير صحيح",
+                "The server URL in Settings is not valid"
+            ))
         }
+
+        // Wake the Tailscale tunnel with a silent health check first.
+        await wakeTunnel(serverURL: url)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(token, forHTTPHeaderField: "X-Car-Token")
         request.timeoutInterval = 45
+        // Exact same JSON body is resent on every retry.
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "query": query,
             "voice": settings.selectedVoice.rawValue
         ])
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch let error as URLError {
-            throw AssistantError(message: Self.arabicNetworkError(error))
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw AssistantError(message: "رد غير متوقع من الخادم")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            switch http.statusCode {
-            case 401, 403:
-                throw AssistantError(
-                    message: "رفض الخادم الطلب (\(http.statusCode)): رمز السيارة غير صحيح أو منتهٍ. تحقق من الرمز في الإعدادات"
-                )
-            case 404:
-                throw AssistantError(
-                    message: "لم يتم العثور على خدمة المساعد على الخادم (404). تحقق من رابط الخادم في الإعدادات"
-                )
-            case 500..<600:
-                throw AssistantError(
-                    message: "خطأ داخل خادم المساعد (\(http.statusCode)). حاول مرة أخرى بعد قليل"
-                )
-            default:
-                throw AssistantError(
-                    message: "فشل الطلب إلى الخادم (\(http.statusCode)). حاول مرة أخرى"
-                )
+        var transientRetriesUsed = 0
+        var timeoutRetriesUsed = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw AssistantError(message: L10n.pick(
+                        "رد غير متوقع من الخادم", "Unexpected response from the server"
+                    ))
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    // HTTP errors (including 401/400) are never retried.
+                    switch http.statusCode {
+                    case 401, 403:
+                        throw AssistantError(message: L10n.pick(
+                            "رفض الخادم الطلب (\(http.statusCode)): رمز السيارة غير صحيح أو منتهٍ. تحقق من الرمز في الإعدادات",
+                            "The server rejected the request (\(http.statusCode)): the car token is wrong or expired. Check the token in Settings"
+                        ))
+                    case 400:
+                        throw AssistantError(message: L10n.pick(
+                            "رفض الخادم الطلب (400): بيانات الطلب غير صحيحة",
+                            "The server rejected the request (400): invalid request data"
+                        ))
+                    case 404:
+                        throw AssistantError(message: L10n.pick(
+                            "لم يتم العثور على خدمة المساعد على الخادم (404). تحقق من رابط الخادم في الإعدادات",
+                            "The assistant service was not found on the server (404). Check the server URL in Settings"
+                        ))
+                    case 500..<600:
+                        throw AssistantError(message: L10n.pick(
+                            "خطأ داخل خادم المساعد (\(http.statusCode)). حاول مرة أخرى بعد قليل",
+                            "Error inside the assistant server (\(http.statusCode)). Please try again shortly"
+                        ))
+                    default:
+                        throw AssistantError(message: L10n.pick(
+                            "فشل الطلب إلى الخادم (\(http.statusCode)). حاول مرة أخرى",
+                            "Request to the server failed (\(http.statusCode)). Please try again"
+                        ))
+                    }
+                }
+                guard !data.isEmpty else {
+                    throw AssistantError(message: L10n.pick(
+                        "وصل رد فارغ من الخادم، حاول مرة أخرى",
+                        "The server returned an empty reply, please try again"
+                    ))
+                }
+                let voiceUsed = http.value(forHTTPHeaderField: "X-Voice-Used") ?? "-"
+                let intent = http.value(forHTTPHeaderField: "X-Intent") ?? "-"
+                DiagnosticsLog.log("backend voice=\(voiceUsed) intent=\(intent)")
+                if let preview = http.value(forHTTPHeaderField: "X-Reply-Preview"),
+                   let decoded = preview.removingPercentEncoding,
+                   !decoded.isEmpty {
+                    lastReply = decoded
+                }
+                return data
+            } catch let error as URLError {
+                if Task.isCancelled || error.code == .cancelled {
+                    throw CancellationError()
+                }
+                let transientCodes: [URLError.Code] = [
+                    .notConnectedToInternet, .networkConnectionLost,
+                    .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed
+                ]
+                if transientCodes.contains(error.code), transientRetriesUsed < 2 {
+                    transientRetriesUsed += 1
+                    DiagnosticsLog.log(
+                        "backend retry transient \(transientRetriesUsed) code=\(error.code.rawValue)"
+                    )
+                    try await Task.sleep(nanoseconds: 1_200_000_000)
+                    continue
+                }
+                if error.code == .timedOut, timeoutRetriesUsed < 1 {
+                    timeoutRetriesUsed += 1
+                    DiagnosticsLog.log("backend retry timeout \(timeoutRetriesUsed)")
+                    try await Task.sleep(nanoseconds: 1_200_000_000)
+                    continue
+                }
+                throw AssistantError(message: Self.localizedNetworkError(error))
             }
         }
-        guard !data.isEmpty else {
-            throw AssistantError(message: "وصل رد فارغ من الخادم، حاول مرة أخرى")
-        }
-
-        let voiceUsed = http.value(forHTTPHeaderField: "X-Voice-Used") ?? "-"
-        let intent = http.value(forHTTPHeaderField: "X-Intent") ?? "-"
-        DiagnosticsLog.log("backend voice=\(voiceUsed) intent=\(intent)")
-        if let preview = http.value(forHTTPHeaderField: "X-Reply-Preview"),
-           let decoded = preview.removingPercentEncoding,
-           !decoded.isEmpty {
-            lastReply = decoded
-        }
-        return data
     }
 
-    private static func arabicNetworkError(_ error: URLError) -> String {
+    /// Silent GET /health (derived from serverURL) to wake the
+    /// Tailscale tunnel before the first attempt. Errors are ignored.
+    private func wakeTunnel(serverURL: URL) async {
+        var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false)
+        components?.path = "/health"
+        components?.query = nil
+        guard let healthURL = components?.url else { return }
+        var request = URLRequest(url: healthURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3
+        _ = try? await URLSession.shared.data(for: request)
+        DiagnosticsLog.log("backend health wake sent")
+    }
+
+    private static func localizedNetworkError(_ error: URLError) -> String {
         switch error.code {
         case .timedOut:
-            return "انتهت مهلة الانتظار (45 ثانية) دون رد من الخادم. تأكد أن Tailscale متصل وأن الخادم يعمل"
+            return L10n.pick(
+                "انتهت مهلة الانتظار دون رد من الخادم. تأكد أن Tailscale متصل وأن الخادم يعمل",
+                "Timed out waiting for the server. Make sure Tailscale is connected and the server is running"
+            )
         case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return "تعذر الوصول إلى خادم المساعد. يبدو أن Tailscale غير متصل أو أن الخادم متوقف"
+            return L10n.pick(
+                "تعذر الوصول إلى خادم المساعد. يبدو أن Tailscale غير متصل أو أن الخادم متوقف",
+                "Could not reach the assistant server. Tailscale seems disconnected or the server is down"
+            )
         case .notConnectedToInternet, .networkConnectionLost:
-            return "لا يوجد اتصال بالإنترنت حاليًا. تحقق من الاتصال ومن Tailscale ثم حاول مرة أخرى"
+            return L10n.pick(
+                "لا يوجد اتصال بالإنترنت حاليًا. تحقق من الاتصال ومن Tailscale ثم حاول مرة أخرى",
+                "No internet connection right now. Check the connection and Tailscale, then try again"
+            )
         case .secureConnectionFailed, .serverCertificateUntrusted,
              .serverCertificateHasBadDate, .serverCertificateNotYetValid:
-            return "فشل الاتصال الآمن بالخادم (مشكلة في الشهادة). تحقق من إعداد Tailscale على الخادم"
+            return L10n.pick(
+                "فشل الاتصال الآمن بالخادم (مشكلة في الشهادة). تحقق من إعداد Tailscale على الخادم",
+                "Secure connection to the server failed (certificate problem). Check the Tailscale setup on the server"
+            )
         case .cancelled:
-            return "تم إلغاء الطلب"
+            return L10n.pick("تم إلغاء الطلب", "Request cancelled")
         default:
-            return "فشل الاتصال بالخادم: \(error.localizedDescription)"
+            return L10n.pick(
+                "فشل الاتصال بالخادم: \(error.localizedDescription)",
+                "Connection to the server failed: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    // MARK: - iPhone-only quick controls
+
+    /// Resends the last transcribed question to the backend.
+    func resendLastQuestion() {
+        guard phase == .idle, !lastQuery.isEmpty else { return }
+        followUpPending = false
+        isFollowUpTurn = false
+        isBusy = true
+        phase = .thinking
+        status = L10n.waitingReply
+        playPendingChime()
+        let query = lastQuery
+        processTask = Task {
+            do {
+                let audioData = try await askBackend(query: query)
+                try Task.checkCancellation()
+                lastReplyAudio = audioData
+                hasLastReplyAudio = true
+                phase = .speaking
+                status = L10n.playingReply
+                try playReplyAudio(audioData)
+            } catch is CancellationError {
+            } catch {
+                becomeIdle(status: error.localizedDescription)
+            }
+            if !Task.isCancelled {
+                isBusy = false
+            }
+        }
+    }
+
+    /// Replays the last received reply audio from memory.
+    func replayReply() {
+        guard phase == .idle, let audioData = lastReplyAudio else { return }
+        followUpPending = false
+        isFollowUpTurn = false
+        phase = .speaking
+        status = L10n.playingReply
+        do {
+            try playReplyAudio(audioData)
+        } catch {
+            becomeIdle(status: error.localizedDescription)
         }
     }
 
@@ -528,9 +678,9 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
-                .playback,
-                mode: .spokenAudio,
-                options: [.duckOthers, .allowBluetoothA2DP]
+                .playAndRecord,
+                mode: .voiceChat,
+                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
         } catch {
@@ -541,9 +691,9 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if nsError.code == 560557684 {
                 let session = AVAudioSession.sharedInstance()
                 try? session.setCategory(
-                    .playback,
-                    mode: .spokenAudio,
-                    options: [.mixWithOthers, .duckOthers, .allowBluetoothA2DP]
+                    .playAndRecord,
+                    mode: .voiceChat,
+                    options: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
                 )
                 try? session.setActive(true)
                 DiagnosticsLog.log("playback retry 560557684 mixWithOthers active")
@@ -558,7 +708,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
         replyPlayer = player
         DiagnosticsLog.log("playback start bytes=\(data.count)")
         guard player.play() else {
-            throw AssistantError(message: "تعذر تشغيل الصوت الوارد من الخادم")
+            throw AssistantError(message: L10n.pick("تعذر تشغيل الصوت الوارد من الخادم", "Could not play the audio received from the server"))
         }
     }
 
@@ -593,7 +743,7 @@ final class AssistantEngine: NSObject, ObservableObject, AVAudioPlayerDelegate {
             engine.replyPlayer = nil
             engine.followUpPending = false
             engine.isFollowUpTurn = false
-            engine.becomeIdle(status: "تعذر فك ترميز الصوت الوارد من الخادم")
+            engine.becomeIdle(status: L10n.pick("تعذر فك ترميز الصوت الوارد من الخادم", "Could not decode the audio received from the server"))
         }
     }
 }
